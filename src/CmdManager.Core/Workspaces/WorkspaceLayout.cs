@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using CmdManager.Core.Sync;
 
 namespace CmdManager.Core.Workspaces;
@@ -6,11 +9,12 @@ namespace CmdManager.Core.Workspaces;
 /// Local folder layout for workspaces.
 /// <para>
 /// PATH and <c>CMDS</c> keep pointing at one stable folder (normally <c>%LOCALAPPDATA%\CmdManager\cmds</c>).
-/// That folder is a directory junction/symlink to <c>workspaces\{id}\files</c>, so switching workspaces
+/// That folder is a directory junction/symlink to <c>workspaces\{scope}\{id}\files</c>, so switching workspaces
 /// retargets the link instead of rewriting PATH. Already-open consoles keep the same PATH entry and, because
 /// cmd.exe looks up files at run time, they immediately see the newly activated workspace and no longer see
 /// the previous one's commands. Each workspace keeps its own files and sync-state, so local edits are not
-/// overwritten when switching.
+/// overwritten when switching. The scope is the server URL plus user id, because workspace ids are not unique
+/// across servers or accounts.
 /// </para>
 /// </summary>
 public sealed class WorkspaceLayout
@@ -26,7 +30,40 @@ public sealed class WorkspaceLayout
     public string PathFolder { get; }
     public string WorkspacesRoot => Path.Combine(DataDir, "workspaces");
 
-    public string WorkspaceRoot(int workspaceId) => Path.Combine(WorkspacesRoot, workspaceId.ToString());
+    /// <summary>Filesystem scope for the bound server and user. Unbound layouts stay under <c>_unbound</c> only after a bind with no user.</summary>
+    public string ScopeKey { get; private set; } = "";
+
+    private string? _serverUrl;
+    private int? _userId;
+
+    /// <summary>
+    /// Scopes local stores to one server and user, and moves matching unscoped <c>workspaces\{id}</c> folders
+    /// from the first workspace build into that scope.
+    /// </summary>
+    public void BindScope(string? serverUrl, int? userId)
+    {
+        _serverUrl = PcWorkspaceApprovals.NormalizeServer(serverUrl);
+        _userId = userId;
+        ScopeKey = ScopeKeyFor(_serverUrl, userId);
+        if (_userId is int id && _serverUrl.Length > 0)
+            MigrateLegacyStores(_serverUrl, id);
+    }
+
+    public static string ScopeKeyFor(string? serverUrl, int? userId)
+    {
+        var server = PcWorkspaceApprovals.NormalizeServer(serverUrl);
+        if (server.Length == 0 || userId is null)
+            return "_unbound";
+        var material = server.ToLowerInvariant() + "\n" + userId.Value;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)))[..16].ToLowerInvariant();
+        return $"u{userId.Value}-{hash}";
+    }
+
+    public string WorkspaceRoot(int workspaceId) =>
+        ScopeKey.Length == 0
+            ? Path.Combine(WorkspacesRoot, workspaceId.ToString())
+            : Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
+
     public string WorkspaceFiles(int workspaceId) => Path.Combine(WorkspaceRoot(workspaceId), "files");
     public string WorkspaceSyncState(int workspaceId) => Path.Combine(WorkspaceRoot(workspaceId), "sync-state.json");
 
@@ -144,6 +181,119 @@ public sealed class WorkspaceLayout
 
     public bool PathFolderHasLegacyFiles() =>
         Directory.Exists(PathFolder) && !DirectoryLink.IsLink(PathFolder) && Directory.EnumerateFileSystemEntries(PathFolder).Any();
+
+    /// <summary>
+    /// Moves pre-scope <c>workspaces\{id}</c> folders into the bound server/user scope when their sync state
+    /// belongs to that server and user, or when they have no identity and this scope is the recorded legacy owner.
+    /// Folders that belong to another server or user are left in place and are not activated.
+    /// </summary>
+    private void MigrateLegacyStores(string serverUrl, int userId)
+    {
+        if (!Directory.Exists(WorkspacesRoot))
+            return;
+
+        var ownerPath = Path.Combine(WorkspacesRoot, "legacy-owner.json");
+        var owner = ReadLegacyOwner(ownerPath);
+        var claimUnidentified = owner is null
+            || (string.Equals(owner.Value.ServerUrl, serverUrl, StringComparison.OrdinalIgnoreCase) && owner.Value.UserId == userId);
+
+        foreach (var dir in Directory.EnumerateDirectories(WorkspacesRoot).ToList())
+        {
+            var name = Path.GetFileName(dir);
+            if (!int.TryParse(name, out var workspaceId))
+                continue;
+
+            var statePath = Path.Combine(dir, "sync-state.json");
+            var identity = ReadStoreIdentity(statePath);
+            var matches = identity.ServerUrl is not null && identity.UserId is not null
+                && string.Equals(PcWorkspaceApprovals.NormalizeServer(identity.ServerUrl), serverUrl, StringComparison.OrdinalIgnoreCase)
+                && identity.UserId == userId;
+            var unidentified = identity.ServerUrl is null && identity.UserId is null;
+            if (!matches && !(unidentified && claimUnidentified))
+                continue;
+
+            var dest = Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
+            if (Directory.Exists(dest))
+                continue;
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                Directory.Move(dir, dest);
+                RebindMovedSyncState(Path.Combine(dest, "sync-state.json"), Path.Combine(dest, "files"));
+                if (unidentified && owner is null)
+                {
+                    WriteLegacyOwner(ownerPath, serverUrl, userId);
+                    owner = (serverUrl, userId);
+                    claimUnidentified = true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static (string? ServerUrl, int? UserId) ReadStoreIdentity(string statePath)
+    {
+        if (!File.Exists(statePath))
+            return (null, null);
+        try
+        {
+            var state = JsonSerializer.Deserialize<SyncState>(File.ReadAllText(statePath));
+            return (state?.ServerUrl, state?.UserId);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
+
+    private static void RebindMovedSyncState(string statePath, string filesFolder)
+    {
+        if (!File.Exists(statePath))
+            return;
+        try
+        {
+            var state = JsonSerializer.Deserialize<SyncState>(File.ReadAllText(statePath));
+            if (state is null)
+                return;
+            state.Folder = SyncState.NormalizeFolder(filesFolder);
+            state.Save(statePath);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static (string ServerUrl, int UserId)? ReadLegacyOwner(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            var owner = JsonSerializer.Deserialize<LegacyOwner>(File.ReadAllText(path));
+            if (owner is null || string.IsNullOrWhiteSpace(owner.ServerUrl))
+                return null;
+            return (PcWorkspaceApprovals.NormalizeServer(owner.ServerUrl), owner.UserId);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void WriteLegacyOwner(string path, string serverUrl, int userId)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(new LegacyOwner { ServerUrl = serverUrl, UserId = userId }));
+    }
+
+    private sealed class LegacyOwner
+    {
+        public string ServerUrl { get; set; } = "";
+        public int UserId { get; set; }
+    }
 
     private static void MergeDirectory(string source, string dest)
     {

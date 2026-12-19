@@ -118,4 +118,48 @@ public sealed class WorkspaceLayoutTests : IDisposable
         Assert.Equal("workspace", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(4), "sub", "a.cmd")));
         Assert.Equal("legacy", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(4), "sub", "a.migrated.cmd")));
     }
+
+    [Fact]
+    public void Same_workspace_id_on_another_server_does_not_reuse_the_previous_files()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        layout.BindScope("https://server-a.example/api/", 1);
+        layout.EnsureWorkspaceStore(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "from-a.cmd"), "echo a");
+        layout.Activate(1);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "from-a.cmd")));
+
+        layout.BindScope("https://server-b.example/api/", 1);
+        layout.Activate(1);
+        Assert.False(File.Exists(Path.Combine(pathFolder, "from-a.cmd")));
+        Assert.False(File.Exists(Path.Combine(layout.WorkspaceFiles(1), "from-a.cmd")));
+
+        layout.BindScope("https://server-a.example/api/", 1);
+        Assert.Equal("echo a", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "from-a.cmd")));
+    }
+
+    [Fact]
+    public void Unscoped_store_moves_into_the_matching_server_and_user_scope()
+    {
+        var legacy = Path.Combine(_root, "workspaces", "1");
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "kept.cmd"), "echo kept");
+        File.WriteAllText(Path.Combine(legacy, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-a.example/api","UserId":4,"WorkspaceId":1,"Files":{}}""");
+
+        var other = Path.Combine(_root, "workspaces", "2");
+        Directory.CreateDirectory(Path.Combine(other, "files"));
+        File.WriteAllText(Path.Combine(other, "files", "other.cmd"), "echo other");
+        File.WriteAllText(Path.Combine(other, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-b.example/api","UserId":4,"WorkspaceId":2,"Files":{}}""");
+
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.BindScope("https://server-a.example/api/", 4);
+
+        Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
+        Assert.False(Directory.Exists(legacy));
+        Assert.True(File.Exists(Path.Combine(other, "files", "other.cmd")));
+        Assert.False(File.Exists(Path.Combine(layout.WorkspaceFiles(2), "other.cmd")));
+    }
 }

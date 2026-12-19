@@ -78,7 +78,15 @@ public partial class App : Application
         BindWorkspace(Settings.ActiveWorkspaceId);
     }
 
-    public static WorkspaceLayout Layout => new(AppPaths.DataDir, Settings.CommandFolder);
+    public static WorkspaceLayout Layout
+    {
+        get
+        {
+            var layout = new WorkspaceLayout(AppPaths.DataDir, Settings.CommandFolder);
+            layout.BindScope(Settings.ServerUrl, Session.Current?.User.Id);
+            return layout;
+        }
+    }
 
     /// <summary>Points the API client and sync service at one workspace and its local files/state.</summary>
     public static void BindWorkspace(int? workspaceId)
