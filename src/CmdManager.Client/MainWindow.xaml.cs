@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchDebounce = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private FileSystemWatcher? _watcher;
     private bool _busy;
+    private bool _recovering;
     private bool _closingForLogin;
     private bool _loadingWorkspaces;
 
@@ -390,7 +391,7 @@ public partial class MainWindow : Window
 
     private async void SyncNow_Click(object sender, RoutedEventArgs e)
     {
-        await RecoverWorkspaceAsync();
+        await RecoverWorkspaceAsync(promptIfNeeded: true);
         await PullAsync(background: false);
         await RefreshListAsync();
     }
@@ -401,7 +402,7 @@ public partial class MainWindow : Window
         if (_busy || !App.Session.IsLoggedIn)
             return;
         if (App.ActiveWorkspace is null)
-            await RecoverWorkspaceAsync();
+            await RecoverWorkspaceAsync(promptIfNeeded: !background);
         if (App.WorkspaceSyncBlocked)
         {
             SyncStatus.Text = App.ActiveWorkspace is null
@@ -628,7 +629,7 @@ public partial class MainWindow : Window
         new SettingsWindow { Owner = this }.ShowDialog();
         ConfigureTimer();
         UpdateEnvironmentStatus();
-        await RecoverWorkspaceAsync();
+        await RecoverWorkspaceAsync(promptIfNeeded: false);
         if (!string.Equals(oldFolder, PathFolder, StringComparison.OrdinalIgnoreCase) || !App.WorkspaceSyncBlocked)
         {
             StartWatcher();
@@ -679,18 +680,43 @@ public partial class MainWindow : Window
         App.EffectivePathFolder = activation.PathFolder;
     }
 
-    /// <summary>Reloads workspaces after a failed startup list and re-runs the per-PC approval gate.</summary>
-    private async Task RecoverWorkspaceAsync()
+    /// <summary>
+    /// Reloads workspaces after a failed startup list. Prompts only when <paramref name="promptIfNeeded"/> is true
+    /// and the workspace still needs approval. Background recovery never opens the confirmation dialog.
+    /// </summary>
+    private async Task RecoverWorkspaceAsync(bool promptIfNeeded)
     {
+        if (_recovering)
+            return;
         if (App.ActiveWorkspace is not null && !App.WorkspaceSyncBlocked)
             return;
-        if (App.ActiveWorkspace is null)
+
+        _recovering = true;
+        var previousFolder = App.ActiveFilesFolder;
+        try
         {
-            await LoadWorkspacesAsync(selectActive: true);
-            PreserveLegacyCommandFolder();
+            if (App.ActiveWorkspace is null)
+            {
+                await LoadWorkspacesAsync(selectActive: true);
+                PreserveLegacyCommandFolder();
+            }
+
+            if (App.ActiveWorkspace is { } workspace)
+            {
+                App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
+                if (!App.Approvals.NeedsConfirmation(workspace.Id))
+                    await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: false);
+                else if (promptIfNeeded)
+                    await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
+            }
+
+            if (!string.Equals(previousFolder, App.ActiveFilesFolder, StringComparison.OrdinalIgnoreCase))
+                StartWatcher();
         }
-        if (App.ActiveWorkspace is not null)
-            await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
+        finally
+        {
+            _recovering = false;
+        }
     }
 
     private async Task LoadWorkspacesAsync(bool selectActive)
