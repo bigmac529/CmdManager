@@ -97,6 +97,9 @@ public sealed class WorkspaceLayout
             return false;
 
         var dest = WorkspaceFiles(workspaceId);
+        // Choosing the workspace store itself as the command folder must not move files onto themselves.
+        if (SameDirectory(PathFolder, dest))
+            return false;
         var moved = false;
         foreach (var entry in Directory.EnumerateFileSystemEntries(PathFolder).ToList())
         {
@@ -553,6 +556,15 @@ public sealed class WorkspaceLayout
             }
         }
         Directory.Delete(source, recursive: true);
+    }
+
+    private static bool SameDirectory(string left, string right)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return string.Equals(
+            Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            comparison);
     }
 
     private static string UniqueSibling(string path, string suffix)

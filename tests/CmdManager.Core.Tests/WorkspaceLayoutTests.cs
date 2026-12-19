@@ -120,6 +120,20 @@ public sealed class WorkspaceLayoutTests : IDisposable
     }
 
     [Fact]
+    public void Migrating_a_workspace_store_onto_itself_leaves_its_files_in_place()
+    {
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.EnsureWorkspaceStore(5);
+        var store = layout.WorkspaceFiles(5);
+        File.WriteAllText(Path.Combine(store, "keep.cmd"), "do not move");
+
+        var same = new WorkspaceLayout(_root, store);
+        Assert.False(same.MigrateLegacyPathFolder(5));
+        Assert.Equal("do not move", File.ReadAllText(Path.Combine(store, "keep.cmd")));
+        Assert.False(File.Exists(Path.Combine(store, "keep.migrated.cmd")));
+    }
+
+    [Fact]
     public void Same_workspace_id_on_another_server_does_not_reuse_the_previous_files()
     {
         var pathFolder = Path.Combine(_root, "cmds");

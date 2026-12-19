@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchDebounce = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private FileSystemWatcher? _watcher;
     private bool _busy;
+    private bool _switchingWorkspace;
     private Task? _recoverInFlight;
     private bool _closingForLogin;
     private bool _loadingWorkspaces;
@@ -399,7 +400,7 @@ public partial class MainWindow : Window
     /// <summary>DB → folder: write new/changed files, delete files removed from the DB (only ones this app wrote).</summary>
     private async Task PullAsync(bool background)
     {
-        if (_busy || !App.Session.IsLoggedIn)
+        if (_busy || _switchingWorkspace || !App.Session.IsLoggedIn)
             return;
         if (App.ActiveWorkspace is null)
             await RecoverWorkspaceAsync(promptIfNeeded: !background);
@@ -444,7 +445,7 @@ public partial class MainWindow : Window
     /// <summary>Folder → DB, after confirmation; conflicts are resolved one by one.</summary>
     private async void Push_Click(object sender, RoutedEventArgs e)
     {
-        if (_busy)
+        if (_busy || _switchingWorkspace)
             return;
         if (App.WorkspaceSyncBlocked)
         {
@@ -593,6 +594,8 @@ public partial class MainWindow : Window
             + "Yes = overwrite library files that already exist with different content\nNo = keep existing library files",
             "Import folder", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
         if (answer == MessageBoxResult.Cancel)
+            return;
+        if (_switchingWorkspace)
             return;
 
         _busy = true;
@@ -838,12 +841,21 @@ public partial class MainWindow : Window
             return;
         if (App.ActiveWorkspace?.Id == next.Id && !App.WorkspaceSyncBlocked)
             return;
+        if (_busy || _switchingWorkspace)
+        {
+            _loadingWorkspaces = true;
+            WorkspaceBox.SelectedItem = App.ActiveWorkspace;
+            _loadingWorkspaces = false;
+            SyncStatus.Text = "Wait for the current sync or import to finish before switching workspaces.";
+            return;
+        }
 
         var previous = App.ActiveWorkspace;
         var previousBoundId = App.Api.WorkspaceId;
         var previousFiles = App.ActiveFilesFolder;
         var previousPath = App.EffectivePathFolder;
         var previousBlocked = App.WorkspaceSyncBlocked;
+        _switchingWorkspace = true;
         try
         {
             var pending = Directory.Exists(Folder) ? App.Sync.DetectLocalChanges(Folder) : [];
@@ -889,28 +901,45 @@ public partial class MainWindow : Window
         {
             ShowError(ex);
         }
+        finally
+        {
+            _switchingWorkspace = false;
+        }
     }
 
     private async void ManageWorkspaces_Click(object sender, RoutedEventArgs e)
     {
+        if (_busy || _switchingWorkspace)
+        {
+            SyncStatus.Text = "Wait for the current sync or import to finish before managing workspaces.";
+            return;
+        }
         var dialog = new ManageWorkspacesWindow { Owner = this };
         dialog.ShowDialog();
         if (!dialog.Changed)
             return;
-        var previousId = App.ActiveWorkspace?.Id;
-        await LoadWorkspacesAsync(selectActive: true);
-        if (App.ActiveWorkspace?.Id != previousId)
+        _switchingWorkspace = true;
+        try
         {
-            if (!await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true) && App.ActiveWorkspace is { } replacement)
+            var previousId = App.ActiveWorkspace?.Id;
+            await LoadWorkspacesAsync(selectActive: true);
+            if (App.ActiveWorkspace?.Id != previousId)
             {
-                // The previous workspace is gone. Bind the replacement so the library list works, but do not
-                // download or retarget PATH until this PC approves it.
-                App.BindWorkspace(replacement.Id);
-                App.WorkspaceSyncBlocked = true;
+                if (!await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true) && App.ActiveWorkspace is { } replacement)
+                {
+                    // The previous workspace is gone. Bind the replacement so the library list works, but do not
+                    // download or retarget PATH until this PC approves it.
+                    App.BindWorkspace(replacement.Id);
+                    App.WorkspaceSyncBlocked = true;
+                }
             }
+            StartWatcher();
+            await RefreshListAsync();
         }
-        StartWatcher();
-        await RefreshListAsync();
+        finally
+        {
+            _switchingWorkspace = false;
+        }
         await PullAsync(background: false);
     }
 

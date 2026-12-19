@@ -247,6 +247,11 @@ BEGIN
     ALTER TABLE [Assets] ADD [WorkspaceId] int NULL;
 END;
 
+-- SQL Server compiles a batch before it runs. The statements below reference WorkspaceId,
+-- so they must be in a later batch than the ALTER TABLE statements that add the column.
+-- The open transaction continues across this GO on the same connection.
+GO
+
 IF NOT EXISTS (
     SELECT * FROM [__EFMigrationsHistory]
     WHERE [MigrationId] = N'20261219182927_AddWorkspaces'
