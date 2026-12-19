@@ -47,7 +47,22 @@ public sealed class WorkspaceLayout
         _userId = userId;
         ScopeKey = ScopeKeyFor(_serverUrl, userId);
         if (_userId is int id && _serverUrl.Length > 0)
+        {
+            MigratePreviousScopeKeys(serverUrl, id);
             MigrateLegacyStores(_serverUrl, id);
+            RepairDanglingPathLink();
+        }
+    }
+
+    /// <summary>Scope key used by the first scoped build, before server URLs were canonicalized.</summary>
+    internal static string PreviousScopeKeyFor(string? serverUrl, int userId)
+    {
+        var server = PcWorkspaceApprovals.NormalizeServer(serverUrl);
+        if (server.Length == 0)
+            return "_unbound";
+        var material = server.ToLowerInvariant() + "\n" + userId;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)))[..16].ToLowerInvariant();
+        return $"u{userId}-{hash}";
     }
 
     public static string ScopeKeyFor(string? serverUrl, int? userId)
@@ -203,7 +218,9 @@ public sealed class WorkspaceLayout
             var matches = identity.ServerUrl is not null && identity.UserId is not null
                 && string.Equals(CanonicalServer(identity.ServerUrl), serverUrl, StringComparison.OrdinalIgnoreCase)
                 && identity.UserId == userId;
-            if (!matches)
+            var unidentified = identity.ServerUrl is null && identity.UserId is null;
+            var activeUnidentified = unidentified && PathPointsAt(Path.Combine(dir, "files"));
+            if (!matches && !activeUnidentified)
                 continue;
 
             var dest = Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
@@ -220,14 +237,121 @@ public sealed class WorkspaceLayout
                 }
 
                 RebindMovedSyncState(Path.Combine(dest, "sync-state.json"), newFiles);
-                RetargetPathIfMoved(oldFiles, newFiles);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Leave the legacy folder in place so the next bind can retry. Do not create the scoped
                 // destination here; an empty destination would hide the files that failed to move.
+                continue;
+            }
+
+            try
+            {
+                RetargetPathIfMoved(oldFiles, newFiles);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The files already moved. RepairDanglingPathLink retries the retarget on the next bind.
             }
         }
+    }
+
+    /// <summary>
+    /// Moves scope folders created by the previous key algorithm into the canonical scope.
+    /// </summary>
+    private void MigratePreviousScopeKeys(string? rawServerUrl, int userId)
+    {
+        if (!Directory.Exists(WorkspacesRoot))
+            return;
+
+        var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            PreviousScopeKeyFor(rawServerUrl, userId),
+            PreviousScopeKeyFor(_serverUrl, userId),
+            PreviousScopeKeyFor(CmdManagerApiClient.UpgradeServerUrl(rawServerUrl), userId)
+        };
+        previous.Remove(ScopeKey);
+
+        foreach (var oldKey in previous)
+        {
+            var oldRoot = Path.Combine(WorkspacesRoot, oldKey);
+            if (!Directory.Exists(oldRoot))
+                continue;
+
+            foreach (var dir in Directory.EnumerateDirectories(oldRoot).ToList())
+            {
+                if (!int.TryParse(Path.GetFileName(dir), out var workspaceId))
+                    continue;
+                var dest = Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
+                var oldFiles = Path.Combine(dir, "files");
+                var newFiles = Path.Combine(dest, "files");
+                try
+                {
+                    if (Directory.Exists(dest))
+                        MergeLegacyStore(dir, dest);
+                    else
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        Directory.Move(dir, dest);
+                    }
+                    RebindMovedSyncState(Path.Combine(dest, "sync-state.json"), newFiles);
+                    RetargetPathIfMoved(oldFiles, newFiles);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+
+            try
+            {
+                if (Directory.Exists(oldRoot) && !Directory.EnumerateFileSystemEntries(oldRoot).Any())
+                    Directory.Delete(oldRoot);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// If PATH still points at a workspace folder that was moved away, retarget it to the current scope.
+    /// </summary>
+    private void RepairDanglingPathLink()
+    {
+        if (!DirectoryLink.IsLink(PathFolder))
+            return;
+        var target = DirectoryLink.GetTarget(PathFolder);
+        if (target is null || Directory.Exists(target))
+            return;
+
+        var files = Directory.GetParent(target);
+        if (files is null || !int.TryParse(files.Name, out var workspaceId))
+        {
+            // target is .../{id}/files, so the missing folder's parent is the workspace id.
+            var workspace = files?.Parent;
+            if (workspace is null || !int.TryParse(workspace.Name, out workspaceId))
+                return;
+        }
+
+        var replacement = WorkspaceFiles(workspaceId);
+        if (!Directory.Exists(replacement))
+            return;
+        try
+        {
+            DirectoryLink.TryRetarget(PathFolder, replacement);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private bool PathPointsAt(string folder)
+    {
+        if (!DirectoryLink.IsLink(PathFolder))
+            return false;
+        var target = DirectoryLink.GetTarget(PathFolder);
+        return target is not null
+            && string.Equals(NormalizePath(target), NormalizePath(folder), StringComparison.OrdinalIgnoreCase);
     }
 
     private static void MergeLegacyStore(string source, string dest)
