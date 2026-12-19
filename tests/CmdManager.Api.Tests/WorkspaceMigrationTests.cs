@@ -117,6 +117,80 @@ public class WorkspaceMigrationTests
     }
 
     [Fact]
+    public async Task Sqlite_upgrade_adds_workspaces_to_an_existing_pre_workspace_database()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "cmdmgr-sqlite-upgrade-" + Guid.NewGuid().ToString("N") + ".db");
+        try
+        {
+            await using (var conn = new SqliteConnection($"Data Source={path}"))
+            {
+                await conn.OpenAsync();
+                await Exec(conn, """
+                    CREATE TABLE Users (
+                        Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        UserName TEXT NOT NULL,
+                        NormalizedUserName TEXT NOT NULL,
+                        Email TEXT NULL,
+                        PasswordHash TEXT NOT NULL,
+                        CreatedUtc TEXT NOT NULL,
+                        LastLoginUtc TEXT NULL,
+                        AccessFailedCount INTEGER NOT NULL,
+                        LockoutEndUtc TEXT NULL,
+                        IsDisabled INTEGER NOT NULL
+                    );
+                    CREATE TABLE Commands (
+                        Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        Kind TEXT NOT NULL,
+                        Tags TEXT NULL,
+                        IsBinary INTEGER NOT NULL,
+                        TextContent TEXT NULL,
+                        BinaryContent BLOB NULL,
+                        UserId INTEGER NOT NULL,
+                        Name TEXT NOT NULL,
+                        Folder TEXT NOT NULL,
+                        RelativePath TEXT NOT NULL,
+                        PathKey TEXT NOT NULL,
+                        Description TEXT NULL,
+                        Size INTEGER NOT NULL,
+                        Sha256 TEXT NOT NULL,
+                        CreatedUtc TEXT NOT NULL,
+                        UpdatedUtc TEXT NOT NULL
+                    );
+                    CREATE TABLE Assets (
+                        Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        Content BLOB NOT NULL,
+                        UserId INTEGER NOT NULL,
+                        Name TEXT NOT NULL,
+                        Folder TEXT NOT NULL,
+                        RelativePath TEXT NOT NULL,
+                        PathKey TEXT NOT NULL,
+                        Description TEXT NULL,
+                        Size INTEGER NOT NULL,
+                        Sha256 TEXT NOT NULL,
+                        CreatedUtc TEXT NOT NULL,
+                        UpdatedUtc TEXT NOT NULL
+                    );
+                    INSERT INTO Users (UserName, NormalizedUserName, PasswordHash, CreatedUtc, AccessFailedCount, IsDisabled)
+                    VALUES ('pat', 'PAT', 'hash', '2026-01-01', 0, 0);
+                    INSERT INTO Commands (Kind, IsBinary, TextContent, UserId, Name, Folder, RelativePath, PathKey, Size, Sha256, CreatedUtc, UpdatedUtc)
+                    VALUES ('Cmd', 0, 'echo hi', 1, 'g.cmd', '', 'g.cmd', 'G.CMD', 7, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '2026-01-01', '2026-01-01');
+                    """);
+            }
+
+            var options = new DbContextOptionsBuilder<CmdManagerDbContext>().UseSqlite($"Data Source={path}").Options;
+            await using var db = new CmdManagerDbContext(options);
+            await SqliteWorkspaceUpgrade.ApplyIfNeededAsync(db);
+            Assert.Equal(1, await db.Workspaces.CountAsync());
+            Assert.Equal("Default", (await db.Workspaces.SingleAsync()).Name);
+            Assert.Equal(1, (await db.Commands.SingleAsync()).WorkspaceId);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
     public async Task Backfill_creates_a_default_workspace_for_a_user_that_has_none()
     {
         await using var factory = new ApiFactory();

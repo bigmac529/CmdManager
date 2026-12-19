@@ -1,3 +1,5 @@
+using CmdManager.Core.Sync;
+
 namespace CmdManager.Core.Workspaces;
 
 /// <summary>
@@ -32,7 +34,8 @@ public sealed class WorkspaceLayout
 
     /// <summary>
     /// If <see cref="PathFolder"/> is still a real directory (pre-workspace installs), move its files into
-    /// <paramref name="workspaceId"/>'s store. Returns true when files were moved.
+    /// <paramref name="workspaceId"/>'s store. Existing destination files are kept; colliding source files are
+    /// left beside them with a <c>.migrated</c> suffix instead of being deleted.
     /// </summary>
     public bool MigrateLegacyPathFolder(int workspaceId)
     {
@@ -42,7 +45,7 @@ public sealed class WorkspaceLayout
 
         var dest = WorkspaceFiles(workspaceId);
         var moved = false;
-        foreach (var entry in Directory.EnumerateFileSystemEntries(PathFolder))
+        foreach (var entry in Directory.EnumerateFileSystemEntries(PathFolder).ToList())
         {
             var name = Path.GetFileName(entry);
             var target = Path.Combine(dest, name);
@@ -53,10 +56,13 @@ public sealed class WorkspaceLayout
                 else
                     Directory.Move(entry, target);
             }
+            else if (File.Exists(target))
+            {
+                var conflict = UniqueSibling(target, ".migrated");
+                File.Move(entry, conflict);
+            }
             else
             {
-                if (File.Exists(target))
-                    File.Delete(target);
                 File.Move(entry, target);
             }
             moved = true;
@@ -65,6 +71,31 @@ public sealed class WorkspaceLayout
         if (!Directory.EnumerateFileSystemEntries(PathFolder).Any())
             Directory.Delete(PathFolder);
         return moved;
+    }
+
+    /// <summary>
+    /// Copies a pre-workspace <c>sync-state.json</c> into this workspace's state file and rebinds it to the
+    /// workspace files folder so the first pull still has a three-way base.
+    /// </summary>
+    public bool MigrateLegacySyncState(int workspaceId, string legacyStatePath)
+    {
+        var dest = WorkspaceSyncState(workspaceId);
+        if (!File.Exists(legacyStatePath) || File.Exists(dest))
+            return false;
+
+        Directory.CreateDirectory(WorkspaceRoot(workspaceId));
+        try
+        {
+            var state = Sync.SyncState.Load(legacyStatePath, PathFolder, serverUrl: null, userId: null);
+            state.Folder = Sync.SyncState.NormalizeFolder(WorkspaceFiles(workspaceId));
+            state.WorkspaceId = workspaceId;
+            state.Save(dest);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -78,7 +109,14 @@ public sealed class WorkspaceLayout
         var files = WorkspaceFiles(workspaceId);
 
         if (Directory.Exists(PathFolder) && !DirectoryLink.IsLink(PathFolder))
-            MigrateLegacyPathFolder(workspaceId);
+        {
+            // Only absorb a real directory when it is empty. A folder that still has files is either a
+            // pre-workspace install (migrated explicitly after confirmation) or a user-chosen folder that
+            // must not be swallowed into the active workspace.
+            if (Directory.EnumerateFileSystemEntries(PathFolder).Any())
+                return new WorkspaceActivation(workspaceId, files, files, UsedJunction: false);
+            Directory.Delete(PathFolder);
+        }
 
         try
         {
@@ -123,6 +161,19 @@ public sealed class WorkspaceLayout
             }
         }
         Directory.Delete(source, recursive: true);
+    }
+
+    private static string UniqueSibling(string path, string suffix)
+    {
+        var dir = Path.GetDirectoryName(path)!;
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (var n = 1; ; n++)
+        {
+            var candidate = Path.Combine(dir, $"{name}{suffix}{(n == 1 ? "" : n.ToString())}{ext}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                return candidate;
+        }
     }
 }
 

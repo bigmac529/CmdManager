@@ -166,27 +166,33 @@ public sealed class WorkspaceService(CmdManagerDbContext db, TimeProvider time)
 
     public async Task<(string? Error, int Status)> DeleteAsync(int userId, int id, CancellationToken ct = default)
     {
-        var workspace = await db.Workspaces.SingleOrDefaultAsync(w => w.Id == id && w.UserId == userId, ct);
-        if (workspace is null)
-            return ("Workspace not found.", StatusCodes.Status404NotFound);
-
-        var count = await db.Workspaces.CountAsync(w => w.UserId == userId, ct);
-        if (count <= 1)
-            return ("The last workspace cannot be deleted.", StatusCodes.Status409Conflict);
-
-        var wasDefault = workspace.IsDefault;
-        db.Workspaces.Remove(workspace);
-        await db.SaveChangesAsync(ct);
-
-        if (wasDefault)
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
         {
-            var next = await db.Workspaces.Where(w => w.UserId == userId).OrderBy(w => w.Id).FirstAsync(ct);
-            next.IsDefault = true;
-            next.UpdatedUtc = Now;
-            await db.SaveChangesAsync(ct);
-        }
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            var workspace = await db.Workspaces.SingleOrDefaultAsync(w => w.Id == id && w.UserId == userId, ct);
+            if (workspace is null)
+                return ("Workspace not found.", StatusCodes.Status404NotFound);
 
-        return (null, StatusCodes.Status204NoContent);
+            var count = await db.Workspaces.CountAsync(w => w.UserId == userId, ct);
+            if (count <= 1)
+                return ("The last workspace cannot be deleted.", StatusCodes.Status409Conflict);
+
+            var wasDefault = workspace.IsDefault;
+            db.Workspaces.Remove(workspace);
+            await db.SaveChangesAsync(ct);
+
+            if (wasDefault)
+            {
+                var next = await db.Workspaces.Where(w => w.UserId == userId).OrderBy(w => w.Id).FirstAsync(ct);
+                next.IsDefault = true;
+                next.UpdatedUtc = Now;
+                await db.SaveChangesAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+            return ((string?)null, StatusCodes.Status204NoContent);
+        });
     }
 
     private async Task AssignOrphansAsync(int userId, int workspaceId, CancellationToken ct)

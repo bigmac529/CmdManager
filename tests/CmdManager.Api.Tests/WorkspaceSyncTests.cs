@@ -57,6 +57,7 @@ public sealed class WorkspaceSyncTests(ApiFactory factory) : IClassFixture<ApiFa
         File.WriteAllText(Path.Combine(layout.WorkspaceFiles(home.Id), "keep.cmd"), "stay");
 
         var approvals = new PcWorkspaceApprovals();
+        approvals.BindScope(api.ServerUrl.ToString(), api.Session!.User.Id);
         approvals.Approve(home.Id);
         Assert.False(WorkspaceSyncGate.MaySync(approvals, work.Id, userConfirmed: false));
 

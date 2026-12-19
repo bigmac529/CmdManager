@@ -178,6 +178,15 @@ namespace CmdManager.Api.Data.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Keep only the default workspace's files so (UserId, PathKey) can become unique again.
+            migrationBuilder.Sql("""
+                DELETE FROM [Commands]
+                WHERE [WorkspaceId] NOT IN (SELECT [Id] FROM [Workspaces] WHERE [IsDefault] = 1);
+
+                DELETE FROM [Assets]
+                WHERE [WorkspaceId] NOT IN (SELECT [Id] FROM [Workspaces] WHERE [IsDefault] = 1);
+                """);
+
             migrationBuilder.DropForeignKey(
                 name: "FK_Assets_Users_UserId",
                 table: "Assets");

@@ -24,6 +24,8 @@ public static class DatabaseStartup
         {
             if (await db.Database.EnsureCreatedAsync())
                 log.LogInformation("Created SQLite database schema (EnsureCreated).");
+            else
+                await SqliteWorkspaceUpgrade.ApplyIfNeededAsync(db);
         }
         else
         {

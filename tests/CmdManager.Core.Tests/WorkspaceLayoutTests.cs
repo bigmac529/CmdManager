@@ -69,4 +69,37 @@ public sealed class WorkspaceLayoutTests : IDisposable
         layout.Activate(1);
         Assert.Equal("edited locally", File.ReadAllText(Path.Combine(layout.PathFolder, "edit.cmd")));
     }
+
+    [Fact]
+    public void Activate_does_not_absorb_a_non_empty_real_directory()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        Directory.CreateDirectory(pathFolder);
+        File.WriteAllText(Path.Combine(pathFolder, "keep.cmd"), "do not absorb");
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        layout.EnsureWorkspaceStore(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "keep.cmd"), "workspace copy");
+
+        var activation = layout.Activate(1);
+        Assert.False(activation.UsedJunction);
+        Assert.Equal("do not absorb", File.ReadAllText(Path.Combine(pathFolder, "keep.cmd")));
+        Assert.Equal("workspace copy", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "keep.cmd")));
+    }
+
+    [Fact]
+    public void Legacy_sync_state_is_copied_into_the_workspace_store()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        Directory.CreateDirectory(pathFolder);
+        File.WriteAllText(Path.Combine(pathFolder, "g.cmd"), "echo");
+        var legacy = Path.Combine(_root, "sync-state.json");
+        File.WriteAllText(legacy, """{"Folder":"PLACEHOLDER","Files":{}}""".Replace("PLACEHOLDER", pathFolder.Replace("\\", "\\\\")));
+
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        Assert.True(layout.MigrateLegacyPathFolder(3));
+        Assert.True(layout.MigrateLegacySyncState(3, legacy));
+        Assert.True(File.Exists(layout.WorkspaceSyncState(3)));
+        var json = File.ReadAllText(layout.WorkspaceSyncState(3));
+        Assert.Contains("\"WorkspaceId\": 3", json);
+    }
 }

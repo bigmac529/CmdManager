@@ -24,6 +24,8 @@ public partial class App : Application
     public static PcWorkspaceApprovals Approvals { get; private set; } = new();
     public static WorkspaceDto? ActiveWorkspace { get; set; }
     public static string ActiveFilesFolder { get; set; } = AppPaths.DefaultCommandFolder;
+    /// <summary>Folder currently placed on PATH / in CMDS (the junction, or the workspace files folder if junctions failed).</summary>
+    public static string EffectivePathFolder { get; set; } = AppPaths.DefaultCommandFolder;
     public static bool WorkspaceSyncBlocked { get; set; }
 
     private bool _loginVisible;
@@ -36,6 +38,7 @@ public partial class App : Application
 
         Settings = ClientSettings.Load();
         Approvals = PcWorkspaceApprovals.Load(AppPaths.WorkspaceApprovalsFile);
+        EffectivePathFolder = Settings.CommandFolder;
         Session.Restore(TokenStore.Load());
         Session.Changed += (_, s) => TokenStore.Save(s);
         CreateApi(Settings.ServerUrl);
@@ -80,6 +83,7 @@ public partial class App : Application
     /// <summary>Points the API client and sync service at one workspace and its local files/state.</summary>
     public static void BindWorkspace(int? workspaceId)
     {
+        Approvals.BindScope(Settings.ServerUrl, Session.Current?.User.Id);
         Api.WorkspaceId = workspaceId;
         if (workspaceId is int id)
         {
@@ -102,7 +106,9 @@ public partial class App : Application
             return;
         Session.Set(null);
         Settings.ServerUrl = normalized;
+        Settings.ActiveWorkspaceId = null;
         Settings.Save();
+        Approvals.BindScope(normalized, null);
         CreateApi(normalized);
     }
 

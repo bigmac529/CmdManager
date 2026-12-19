@@ -54,8 +54,8 @@ public partial class MainWindow : Window
     private static ClientSettings Settings => App.Settings;
     /// <summary>Real files for the active workspace (not the PATH junction).</summary>
     private static string Folder => App.ActiveFilesFolder;
-    /// <summary>Stable folder that stays on PATH / CMDS.</summary>
-    private static string PathFolder => Settings.CommandFolder;
+    /// <summary>Folder currently on PATH / in CMDS.</summary>
+    private static string PathFolder => App.EffectivePathFolder;
     private LibraryItem? Selected => ItemsList.SelectedItem as LibraryItem;
 
     // ------------------------------------------------------------ lifecycle
@@ -64,6 +64,7 @@ public partial class MainWindow : Window
     {
         UserText.Text = App.Session.Current?.User.UserName is { } u ? $"Signed in as {u}" : "";
         await LoadWorkspacesAsync(selectActive: true);
+        PreserveLegacyCommandFolder();
         await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
         EnsureEnvironment();                 // first-run "installation": folder, PATH, CMDS, .csx integration
         await RefreshListAsync();
@@ -643,6 +644,24 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------ workspaces
 
+    /// <summary>
+    /// Moves a pre-workspace command folder into the workspace that already owned those local files.
+    /// This does not download anything and does not approve a different workspace.
+    /// </summary>
+    private void PreserveLegacyCommandFolder()
+    {
+        var layout = App.Layout;
+        if (!layout.PathFolderHasLegacyFiles())
+            return;
+        var ownerId = Settings.ActiveWorkspaceId
+                      ?? (WorkspaceBox.Items.OfType<WorkspaceDto>().FirstOrDefault(w => w.IsDefault)?.Id)
+                      ?? App.ActiveWorkspace?.Id;
+        if (ownerId is not int id)
+            return;
+        layout.MigrateLegacyPathFolder(id);
+        layout.MigrateLegacySyncState(id, AppPaths.SyncStateFile);
+    }
+
     private async Task LoadWorkspacesAsync(bool selectActive)
     {
         _loadingWorkspaces = true;
@@ -676,15 +695,8 @@ public partial class MainWindow : Window
         if (workspace is null)
             return false;
 
+        App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
         var layout = App.Layout;
-        var hadLegacyFiles = layout.PathFolderHasLegacyFiles();
-        if (hadLegacyFiles)
-        {
-            layout.MigrateLegacyPathFolder(workspace.Id);
-            // Files already on this PC belong to the workspace that occupied the command folder.
-            App.Approvals.Approve(workspace.Id);
-            App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
-        }
 
         if (promptIfNeeded && App.Approvals.NeedsConfirmation(workspace.Id))
         {
@@ -724,17 +736,13 @@ public partial class MainWindow : Window
         Settings.Save();
         App.ActiveWorkspace = workspace;
 
+        var previousPath = App.EffectivePathFolder;
         var activation = layout.Activate(workspace.Id);
+        App.EffectivePathFolder = activation.PathFolder;
         if (Settings.ManagePath)
         {
-            UserEnvironment.EnsureOnPath(activation.PathFolder, previousFolder: PathFolder == activation.PathFolder ? null : PathFolder);
+            UserEnvironment.EnsureOnPath(activation.PathFolder, previousFolder: string.Equals(previousPath, activation.PathFolder, StringComparison.OrdinalIgnoreCase) ? null : previousPath);
             UserEnvironment.SetCmds(activation.PathFolder);
-            if (!activation.UsedJunction && !string.Equals(activation.PathFolder, Settings.CommandFolder, StringComparison.OrdinalIgnoreCase))
-            {
-                // Junctions unavailable: keep PATH/CMDS on the workspace files folder so stale commands are not left behind.
-                UserEnvironment.EnsureOnPath(activation.FilesFolder, Settings.CommandFolder);
-                UserEnvironment.SetCmds(activation.FilesFolder);
-            }
         }
 
         UpdateEnvironmentStatus();
@@ -775,7 +783,12 @@ public partial class MainWindow : Window
                 App.ActiveWorkspace = previous;
                 _loadingWorkspaces = false;
                 if (previous is not null)
+                {
                     App.BindWorkspace(previous.Id);
+                    App.WorkspaceSyncBlocked = App.Approvals.NeedsConfirmation(previous.Id) && !App.Approvals.IsApproved(previous.Id);
+                    if (App.Approvals.IsApproved(previous.Id) && !App.Approvals.RequireConfirmEverySwitch)
+                        App.WorkspaceSyncBlocked = false;
+                }
                 UpdateEnvironmentStatus();
                 return;
             }
@@ -799,7 +812,16 @@ public partial class MainWindow : Window
         var previousId = App.ActiveWorkspace?.Id;
         await LoadWorkspacesAsync(selectActive: true);
         if (App.ActiveWorkspace?.Id != previousId)
-            await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
+        {
+            if (!await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true) && App.ActiveWorkspace is { } replacement)
+            {
+                // The previous workspace is gone. Bind the replacement so the library list works, but do not
+                // download or retarget PATH until this PC approves it.
+                App.BindWorkspace(replacement.Id);
+                App.WorkspaceSyncBlocked = true;
+            }
+        }
+        StartWatcher();
         await RefreshListAsync();
         await PullAsync(background: false);
     }
