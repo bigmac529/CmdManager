@@ -152,7 +152,7 @@ public partial class MainWindow : Window
         if (App.WorkspaceSyncBlocked)
         {
             WorkspaceStatus.Text = ws is null
-                ? $"Workspace not approved for {Environment.MachineName}"
+                ? "Workspace list unavailable — files were not downloaded"
                 : $"Workspace \"{ws.Name}\" is not approved for {Environment.MachineName} — files were not downloaded";
             WorkspaceStatus.Foreground = System.Windows.Media.Brushes.DarkRed;
         }
@@ -390,6 +390,7 @@ public partial class MainWindow : Window
 
     private async void SyncNow_Click(object sender, RoutedEventArgs e)
     {
+        await RecoverWorkspaceAsync();
         await PullAsync(background: false);
         await RefreshListAsync();
     }
@@ -399,9 +400,13 @@ public partial class MainWindow : Window
     {
         if (_busy || !App.Session.IsLoggedIn)
             return;
+        if (App.ActiveWorkspace is null)
+            await RecoverWorkspaceAsync();
         if (App.WorkspaceSyncBlocked)
         {
-            SyncStatus.Text = $"Sync blocked: workspace is not approved for {Environment.MachineName}.";
+            SyncStatus.Text = App.ActiveWorkspace is null
+                ? "Sync blocked: the workspace list could not be loaded."
+                : $"Sync blocked: workspace is not approved for {Environment.MachineName}.";
             return;
         }
         _busy = true;
@@ -623,9 +628,9 @@ public partial class MainWindow : Window
         new SettingsWindow { Owner = this }.ShowDialog();
         ConfigureTimer();
         UpdateEnvironmentStatus();
-        if (!string.Equals(oldFolder, PathFolder, StringComparison.OrdinalIgnoreCase))
+        await RecoverWorkspaceAsync();
+        if (!string.Equals(oldFolder, PathFolder, StringComparison.OrdinalIgnoreCase) || !App.WorkspaceSyncBlocked)
         {
-            await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
             StartWatcher();
             await PullAsync(background: false);
         }
@@ -672,6 +677,20 @@ public partial class MainWindow : Window
         // declines downloading this workspace from the server.
         var activation = layout.Activate(id);
         App.EffectivePathFolder = activation.PathFolder;
+    }
+
+    /// <summary>Reloads workspaces after a failed startup list and re-runs the per-PC approval gate.</summary>
+    private async Task RecoverWorkspaceAsync()
+    {
+        if (App.ActiveWorkspace is not null && !App.WorkspaceSyncBlocked)
+            return;
+        if (App.ActiveWorkspace is null)
+        {
+            await LoadWorkspacesAsync(selectActive: true);
+            PreserveLegacyCommandFolder();
+        }
+        if (App.ActiveWorkspace is not null)
+            await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
     }
 
     private async Task LoadWorkspacesAsync(bool selectActive)
