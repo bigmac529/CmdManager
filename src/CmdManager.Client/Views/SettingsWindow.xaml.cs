@@ -1,6 +1,9 @@
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using CmdManager.Client.Services;
+using CmdManager.Core.Contracts;
+using CmdManager.Core.Http;
 using Microsoft.Win32;
 
 namespace CmdManager.Client.Views;
@@ -19,8 +22,58 @@ public partial class SettingsWindow : Window
         SyncMinutesBox.Text = Settings.BackgroundSyncMinutes.ToString();
         KeepOpenBox.IsChecked = Settings.KeepRunWindowOpen;
         ServerText.Text = $"Server: {Settings.ServerUrl}  (change it on the login window)  ·  Data: {AppPaths.DataDir}";
+        ConfirmEverySwitchBox.IsChecked = App.Approvals.RequireConfirmEverySwitch;
+        MachineText.Text = $"This PC: {Environment.MachineName}";
         RefreshStatus();
-        Loaded += async (_, _) => await CheckDotnetScriptAsync();
+        Loaded += async (_, _) =>
+        {
+            await CheckDotnetScriptAsync();
+            await LoadApprovalsAsync();
+        };
+    }
+
+    private sealed record ApprovalRow(int Id, string Display);
+
+    private async Task LoadApprovalsAsync()
+    {
+        try
+        {
+            var workspaces = await App.Api.ListWorkspacesAsync();
+            ApprovalList.ItemsSource = workspaces.Select(w => new ApprovalRow(w.Id,
+                $"{w.Name}: {(App.Approvals.IsApproved(w.Id) ? "approved on this PC" : "not approved")}")).ToList();
+            ApprovalList.DisplayMemberPath = "Display";
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            ApprovalList.ItemsSource = App.Approvals.ApprovedWorkspaceIds
+                .Select(id => new ApprovalRow(id, $"Workspace {id}: approved on this PC")).ToList();
+            ApprovalList.DisplayMemberPath = "Display";
+            StatusText.Text = "Could not refresh workspace list: " + ex.Message;
+        }
+    }
+
+    private async void RevokeApproval_Click(object sender, RoutedEventArgs e)
+    {
+        if (ApprovalList.SelectedItem is not ApprovalRow row)
+            return;
+        App.Approvals.Revoke(row.Id);
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
+        if (App.ActiveWorkspace?.Id == row.Id)
+            App.WorkspaceSyncBlocked = true;
+        StatusText.Text = "Approval revoked. This workspace will not be synced to this PC until you approve it again.";
+        await LoadApprovalsAsync();
+    }
+
+    private async void ApproveWorkspace_Click(object sender, RoutedEventArgs e)
+    {
+        if (ApprovalList.SelectedItem is not ApprovalRow row)
+            return;
+        App.Approvals.Approve(row.Id);
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
+        if (App.ActiveWorkspace?.Id == row.Id)
+            App.WorkspaceSyncBlocked = false;
+        StatusText.Text = "Workspace approved for this PC.";
+        await LoadApprovalsAsync();
     }
 
     private void RefreshStatus()
@@ -192,6 +245,8 @@ public partial class SettingsWindow : Window
         Settings.BackgroundSyncMinutes = int.TryParse(SyncMinutesBox.Text, out var m) && m >= 0 ? Math.Min(m, 1440) : 5;
         Settings.KeepRunWindowOpen = KeepOpenBox.IsChecked == true;
         Settings.Save();
+        App.Approvals.RequireConfirmEverySwitch = ConfirmEverySwitchBox.IsChecked == true;
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
         DialogResult = true;
     }
 }

@@ -25,13 +25,14 @@ public sealed class SyncState
     public string? Folder { get; set; }
     public string? ServerUrl { get; set; }
     public int? UserId { get; set; }
+    public int? WorkspaceId { get; set; }
     public DateTime? LastSyncUtc { get; set; }
     public Dictionary<string, SyncedFile> Files { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    /// <summary>Loads the state; returns an empty state bound to (folder, server, user) when it belongs to something else.</summary>
-    public static SyncState Load(string statePath, string folder, string? serverUrl, int? userId)
+    /// <summary>Loads the state; returns an empty state bound to (folder, server, user, workspace) when it belongs to something else.</summary>
+    public static SyncState Load(string statePath, string folder, string? serverUrl, int? userId, int? workspaceId = null)
     {
         SyncState? state = null;
         if (File.Exists(statePath))
@@ -50,7 +51,8 @@ public sealed class SyncState
         if (state is null
             || !string.Equals(NormalizeFolder(state.Folder ?? ""), full, StringComparison.OrdinalIgnoreCase)
             || serverUrl is not null && state.ServerUrl is not null && !string.Equals(state.ServerUrl, serverUrl, StringComparison.OrdinalIgnoreCase)
-            || userId is not null && state.UserId is not null && state.UserId != userId)
+            || userId is not null && state.UserId is not null && state.UserId != userId
+            || workspaceId is not null && state.WorkspaceId is not null && state.WorkspaceId != workspaceId)
         {
             state = new SyncState();
         }
@@ -58,6 +60,7 @@ public sealed class SyncState
         state.Folder = full;
         state.ServerUrl = serverUrl ?? state.ServerUrl;
         state.UserId = userId ?? state.UserId;
+        state.WorkspaceId = workspaceId ?? state.WorkspaceId;
         state.Files = new Dictionary<string, SyncedFile>(state.Files ?? new(), StringComparer.OrdinalIgnoreCase);
         return state;
     }

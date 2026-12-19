@@ -15,6 +15,8 @@ public static class AppPaths
     public static string SettingsFile => Path.Combine(DataDir, "settings.json");
     public static string SessionFile => Path.Combine(DataDir, "session.bin");
     public static string SyncStateFile => Path.Combine(DataDir, "sync-state.json");
+    public static string WorkspaceApprovalsFile => Path.Combine(DataDir, "workspace-approvals.json");
+    public static string WorkspacesDir => Path.Combine(DataDir, "workspaces");
     public static string EditDir => Path.Combine(DataDir, "edit");
     public static string LogFile => Path.Combine(DataDir, "cmdmanager.log");
 

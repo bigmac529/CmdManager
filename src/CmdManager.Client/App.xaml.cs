@@ -3,8 +3,10 @@ using System.Windows;
 using System.Windows.Threading;
 using CmdManager.Client.Services;
 using CmdManager.Client.Views;
+using CmdManager.Core.Contracts;
 using CmdManager.Core.Http;
 using CmdManager.Core.Sync;
+using CmdManager.Core.Workspaces;
 
 namespace CmdManager.Client;
 
@@ -19,6 +21,10 @@ public partial class App : Application
     public static AuthSession Session { get; } = new();
     public static CmdManagerApiClient Api { get; private set; } = null!;
     public static LibrarySyncService Sync { get; private set; } = null!;
+    public static PcWorkspaceApprovals Approvals { get; private set; } = new();
+    public static WorkspaceDto? ActiveWorkspace { get; set; }
+    public static string ActiveFilesFolder { get; set; } = AppPaths.DefaultCommandFolder;
+    public static bool WorkspaceSyncBlocked { get; set; }
 
     private bool _loginVisible;
 
@@ -29,6 +35,7 @@ public partial class App : Application
         SyntaxHighlighting.Register();
 
         Settings = ClientSettings.Load();
+        Approvals = PcWorkspaceApprovals.Load(AppPaths.WorkspaceApprovalsFile);
         Session.Restore(TokenStore.Load());
         Session.Changed += (_, s) => TokenStore.Save(s);
         CreateApi(Settings.ServerUrl);
@@ -65,7 +72,26 @@ public partial class App : Application
     {
         Api?.Dispose();
         Api = CmdManagerApiClient.Create(serverUrl, Session);
-        Sync = new LibrarySyncService(Api, AppPaths.SyncStateFile);
+        BindWorkspace(Settings.ActiveWorkspaceId);
+    }
+
+    public static WorkspaceLayout Layout => new(AppPaths.DataDir, Settings.CommandFolder);
+
+    /// <summary>Points the API client and sync service at one workspace and its local files/state.</summary>
+    public static void BindWorkspace(int? workspaceId)
+    {
+        Api.WorkspaceId = workspaceId;
+        if (workspaceId is int id)
+        {
+            Layout.EnsureWorkspaceStore(id);
+            ActiveFilesFolder = Layout.WorkspaceFiles(id);
+            Sync = new LibrarySyncService(Api, Layout.WorkspaceSyncState(id), id);
+        }
+        else
+        {
+            ActiveFilesFolder = Settings.CommandFolder;
+            Sync = new LibrarySyncService(Api, AppPaths.SyncStateFile);
+        }
     }
 
     /// <summary>Switches to another server URL (clears the session: tokens are per server).</summary>

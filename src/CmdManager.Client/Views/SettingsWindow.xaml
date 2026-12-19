@@ -47,6 +47,21 @@
             </StackPanel>
         </GroupBox>
 
+        <GroupBox Header="Workspace sync on this PC" Padding="6" Margin="0,8,0,0">
+            <StackPanel>
+                <TextBlock x:Name="MachineText" TextWrapping="Wrap" />
+                <TextBlock Foreground="Gray" TextWrapping="Wrap" Margin="0,4,0,4"
+                           Text="A workspace must be approved before its files are downloaded onto this PC. Revoking approval stops future syncs of that workspace here." />
+                <ListBox x:Name="ApprovalList" Height="90" />
+                <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <Button Content="Revoke approval" Click="RevokeApproval_Click" />
+                    <Button Content="Approve selected" Click="ApproveWorkspace_Click" />
+                </StackPanel>
+                <CheckBox x:Name="ConfirmEverySwitchBox" Margin="0,6,0,0"
+                          Content="Ask for confirmation every time I switch workspaces" />
+            </StackPanel>
+        </GroupBox>
+
         <GroupBox Header="General" Padding="6" Margin="0,8,0,0">
             <StackPanel>
                 <DockPanel>

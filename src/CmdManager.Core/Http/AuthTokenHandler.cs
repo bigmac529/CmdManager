@@ -101,7 +101,7 @@ public sealed class AuthTokenHandler(AuthSession session, Uri? baseAddress = nul
     }
 
     /// <summary>First path segments of the API's own routes (the app maps /auth, /commands, ... under its path base).</summary>
-    private static readonly string[] RouteRoots = ["auth", "commands", "assets", "library", "health"];
+    private static readonly string[] RouteRoots = ["auth", "commands", "assets", "library", "workspaces", "health"];
 
     /// <summary>
     /// "https://host/api/" from "https://host/api/commands/5" (everything before the first known route segment);

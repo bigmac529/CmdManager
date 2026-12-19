@@ -15,7 +15,7 @@ CmdManager keeps your library of command-line scripts in one place and puts it o
                                    Cloudflare ─► IIS site cmdmanager.socha3.com
  browser ──── install/update ────► https://cmdmanager.socha3.com/       C:\WebApps\CmdManager       pool CmdManagerWeb (static ClickOnce files)
  CmdManager.exe ── HTTPS/JWT ────► https://cmdmanager.socha3.com/api/   C:\WebApps\CmdManager\api   pool CmdManager (IIS application /api, ASP.NET Core in-process)
-   │ mirrors to %LOCALAPPDATA%\CmdManager\cmds                                                        │ EF Core 10, Windows auth
+   │ mirrors the active workspace to %LOCALAPPDATA%\CmdManager\cmds                                   │ EF Core 10, Windows auth
    └─ folder on user PATH, CMDS=<folder>, .CSX in PATHEXT                                              └─► SQL Server 2025 Express, DB "CmdManager"
 ```
 
@@ -161,14 +161,26 @@ The profile:
 1. Log in, or create an account (the API URL defaults to `https://cmdmanager.socha3.com/api/` and can be changed on the login screen). Settings saved by older builds that point at the site root are moved to `/api/` automatically.
 2. The client creates the command folder `%LOCALAPPDATA%\CmdManager\cmds`. It adds the folder to the **user** `PATH` (keeping `REG_EXPAND_SZ`) and sets `CMDS` to it. It then sets up `.csx` integration (below) and broadcasts `WM_SETTINGCHANGE`, so new consoles see the changes. The status bar shows `Command folder: … (on PATH)`.
 3. Use **Import folder…** to upload an existing folder such as a clone of CMDs. Script kinds (`.cmd .bat .csx .ps1 .rdp`) and other UTF-8 text files become commands, `.exe`/`.lnk` become commands only at the root, and everything else becomes an asset. `bin/obj/.git/.vs` are skipped.
-4. The library is then mirrored into the command folder.
+4. The active workspace is then mirrored into the command folder.
+
+### Workspaces
+
+Each account can have several named workspaces (for example Work vs Personal). They share the same login/JWT. The main window has a **Workspace** combo and **Manage…** (create, rename, delete). The last workspace cannot be deleted.
+
+`%LOCALAPPDATA%\CmdManager\cmds` stays on PATH and in `CMDS`. That folder is a directory junction to `workspaces\<id>\files`, so switching workspaces retargets the junction instead of rewriting PATH. cmd.exe looks up files when a command is run, so already-open consoles see the newly activated workspace and no longer run the previous one's commands. Each workspace keeps its own files and `sync-state.json`, so local edits are not overwritten when you switch.
+
+Before a workspace is downloaded onto a PC that has not approved it, the client asks for confirmation and shows the workspace name, this PC's machine name, and the files that would be written. Approvals live in `workspace-approvals.json` on that machine. Settings lists which workspaces are allowed here, can revoke approval, and can require confirmation on every switch. If you decline, nothing is downloaded and the PATH folder is left unchanged.
+
+Existing production databases are upgraded by migration `AddWorkspaces`: each user gets a **Default** workspace and every existing command and asset is attached to it. New accounts also start with Default. Library requests send `X-Workspace-Id`; omitting the header uses the default workspace.
 
 **Why `%LOCALAPPDATA%\CmdManager\cmds` and not the install folder?** ClickOnce installs every version into a new hashed folder under `%LOCALAPPDATA%\Apps\2.0\…` and deletes old ones. A `PATH` entry pointing there would break on every update, and files written there would vanish. All client data therefore lives in `%LOCALAPPDATA%\CmdManager`:
 
-- `cmds\`: the command folder (changeable in Settings)
+- `cmds\`: the command folder on PATH (junction to the active workspace; changeable in Settings)
+- `workspaces\<id>\files\`: each workspace's local files
+- `workspaces\<id>\sync-state.json`
+- `workspace-approvals.json`: which workspaces may be synced onto this PC
 - `settings.json`
 - `session.bin`: refresh token, DPAPI CurrentUser
-- `sync-state.json`
 - `edit\`: temp files for the external editor
 - `cmdmanager.log`
 
@@ -235,7 +247,11 @@ Base URL: **`https://cmdmanager.socha3.com/api/`**. The paths below are public p
 | POST | `/api/auth/refresh` | Rotates the refresh token |
 | POST | `/api/auth/logout` | Revokes the refresh token |
 | GET | `/api/auth/me` | Current user |
-| GET | `/api/commands?search=&kind=&folder=` | Summaries |
+| GET | `/api/workspaces` | Workspaces for the signed-in user |
+| POST | `/api/workspaces` | Create `{ name }` |
+| PUT | `/api/workspaces/{id}` | Rename |
+| DELETE | `/api/workspaces/{id}` | 409 if it is the last workspace |
+| GET | `/api/commands?search=&kind=&folder=` | Summaries for the workspace in `X-Workspace-Id` (default workspace if omitted) |
 | GET | `/api/commands/{id}` | With text content |
 | GET | `/api/commands/{id}/content` | Raw bytes |
 | POST | `/api/commands` | Create (text or base64 binary). 409 on duplicate path |
@@ -253,16 +269,17 @@ Base URL: **`https://cmdmanager.socha3.com/api/`**. The paths below are public p
 
 Optimistic concurrency: `Sha256` (`char(64)`) is an EF concurrency token. Any update whose expected hash is stale, or that races another writer, returns **409 Conflict**.
 
-## Database schema (EF Core migration `InitialCreate`)
+## Database schema (EF Core migrations `InitialCreate`, `AddWorkspaces`)
 
 | Table | Columns | Keys / indexes |
 |---|---|---|
 | `Users` | Id, UserName nvarchar(64), NormalizedUserName nvarchar(64), Email nvarchar(256)?, PasswordHash nvarchar(512) (ASP.NET Identity PBKDF2), CreatedUtc, LastLoginUtc?, AccessFailedCount, LockoutEndUtc?, IsDisabled | unique NormalizedUserName |
 | `RefreshTokens` | Id, UserId → Users (cascade), TokenHash varchar(64) (SHA-256 of the token), CreatedUtc, ExpiresUtc, RevokedUtc? | unique TokenHash, index UserId |
-| `Commands` | Id, UserId → Users, Name nvarchar(255), Folder nvarchar(400), RelativePath nvarchar(400), PathKey nvarchar(400) (upper-case), Kind varchar(16), Tags nvarchar(1000)?, Description nvarchar(1000)?, IsBinary, TextContent nvarchar(max)?, BinaryContent varbinary(max)?, Size bigint, Sha256 char(64) (concurrency token), CreatedUtc, UpdatedUtc | unique (UserId, PathKey), index (UserId, Kind) |
-| `Assets` | same file columns + Content varbinary(max) | unique (UserId, PathKey) |
+| `Workspaces` | Id, UserId → Users (cascade), Name nvarchar(64), NormalizedName nvarchar(64), IsDefault, CreatedUtc, UpdatedUtc | unique (UserId, NormalizedName) |
+| `Commands` | Id, UserId → Users, WorkspaceId → Workspaces (cascade), Name nvarchar(255), Folder nvarchar(400), RelativePath nvarchar(400), PathKey nvarchar(400) (upper-case), Kind varchar(16), Tags nvarchar(1000)?, Description nvarchar(1000)?, IsBinary, TextContent nvarchar(max)?, BinaryContent varbinary(max)?, Size bigint, Sha256 char(64) (concurrency token), CreatedUtc, UpdatedUtc | unique (WorkspaceId, PathKey), index (WorkspaceId, Kind) |
+| `Assets` | same file columns + Content varbinary(max) | unique (WorkspaceId, PathKey) |
 
-Paths are unique per user across both tables (enforced in the service). All timestamps are UTC `datetime2`.
+Paths are unique per workspace across both tables (enforced in the service). All timestamps are UTC `datetime2`. `AddWorkspaces` is applied automatically by `Database.Migrate()` on API startup and creates a Default workspace for every existing user without dropping commands or assets.
 
 ## Placeholders / TODO
 

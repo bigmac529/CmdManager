@@ -1,0 +1,72 @@
+using CmdManager.Core.Workspaces;
+
+namespace CmdManager.Core.Tests;
+
+public sealed class WorkspaceLayoutTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cmdmgr-ws-" + Guid.NewGuid().ToString("N"));
+
+    public WorkspaceLayoutTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    [Fact]
+    public void Switching_workspaces_retargets_the_path_folder_and_hides_the_other_workspaces_commands()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        var layout = new WorkspaceLayout(_root, pathFolder);
+
+        layout.EnsureWorkspaceStore(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "home.cmd"), "echo home");
+        layout.EnsureWorkspaceStore(2);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(2), "work.cmd"), "echo work");
+
+        var first = layout.Activate(1);
+        Assert.True(first.UsedJunction);
+        Assert.Equal(pathFolder, first.PathFolder);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "home.cmd")));
+        Assert.False(File.Exists(Path.Combine(pathFolder, "work.cmd")));
+
+        var second = layout.Activate(2);
+        Assert.True(second.UsedJunction);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "work.cmd")));
+        Assert.False(File.Exists(Path.Combine(pathFolder, "home.cmd")));
+        Assert.Equal("echo home", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "home.cmd")));
+        Assert.Equal(2, layout.ActiveWorkspaceId());
+    }
+
+    [Fact]
+    public void Legacy_command_folder_is_moved_into_the_default_workspace_store()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        Directory.CreateDirectory(pathFolder);
+        File.WriteAllText(Path.Combine(pathFolder, "g.cmd"), "echo legacy");
+
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        Assert.True(layout.PathFolderHasLegacyFiles());
+        Assert.True(layout.MigrateLegacyPathFolder(7));
+        Assert.Equal("echo legacy", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(7), "g.cmd")));
+
+        var activation = layout.Activate(7);
+        Assert.True(activation.UsedJunction);
+        Assert.Equal("echo legacy", File.ReadAllText(Path.Combine(pathFolder, "g.cmd")));
+    }
+
+    [Fact]
+    public void Local_edits_in_one_workspace_are_preserved_when_switching_away_and_back()
+    {
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.Activate(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "edit.cmd"), "v1");
+        File.WriteAllText(Path.Combine(layout.PathFolder, "edit.cmd"), "edited locally");
+
+        layout.Activate(2);
+        Assert.False(File.Exists(Path.Combine(layout.PathFolder, "edit.cmd")));
+
+        layout.Activate(1);
+        Assert.Equal("edited locally", File.ReadAllText(Path.Combine(layout.PathFolder, "edit.cmd")));
+    }
+}

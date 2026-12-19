@@ -23,11 +23,14 @@ public static class CommandEndpoints
         return g;
     }
 
-    internal static async Task<Ok<List<CommandSummaryDto>>> List(
-        HttpContext http, CmdManagerDbContext db, string? search, CommandKind? kind, string? folder, CancellationToken ct)
+    internal static async Task<Results<Ok<List<CommandSummaryDto>>, ProblemHttpResult>> List(
+        HttpContext http, CmdManagerDbContext db, WorkspaceService workspaces, string? search, CommandKind? kind, string? folder, CancellationToken ct)
     {
+        var (workspace, problem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (problem is not null)
+            return problem;
         var userId = http.User.UserId();
-        var q = db.Commands.AsNoTracking().Where(c => c.UserId == userId);
+        var q = db.Commands.AsNoTracking().Where(c => c.UserId == userId && c.WorkspaceId == workspace!.Id);
         if (kind is not null)
             q = q.Where(c => c.Kind == kind);
         if (folder is not null)
@@ -50,17 +53,23 @@ public static class CommandEndpoints
             LibraryService.SplitTags(c.Tags), c.IsBinary, c.Size, c.Sha256, c.CreatedUtc, c.UpdatedUtc)).ToList());
     }
 
-    internal static async Task<Results<Ok<CommandDto>, NotFound>> Get(int id, HttpContext http, CmdManagerDbContext db, CancellationToken ct)
+    internal static async Task<Results<Ok<CommandDto>, NotFound, ProblemHttpResult>> Get(int id, HttpContext http, CmdManagerDbContext db, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, problem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (problem is not null)
+            return problem;
         var userId = http.User.UserId();
-        var c = await db.Commands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId, ct);
+        var c = await db.Commands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id, ct);
         return c is null ? TypedResults.NotFound() : TypedResults.Ok(LibraryService.ToDto(c));
     }
 
-    internal static async Task<Results<FileContentHttpResult, NotFound>> Content(int id, HttpContext http, CmdManagerDbContext db, CancellationToken ct)
+    internal static async Task<Results<FileContentHttpResult, NotFound, ProblemHttpResult>> Content(int id, HttpContext http, CmdManagerDbContext db, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, problem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (problem is not null)
+            return problem;
         var userId = http.User.UserId();
-        var c = await db.Commands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId, ct);
+        var c = await db.Commands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id, ct);
         if (c is null)
             return TypedResults.NotFound();
         http.Response.Headers["X-Content-Sha256"] = c.Sha256;
@@ -68,17 +77,20 @@ public static class CommandEndpoints
     }
 
     internal static async Task<Results<Created<CommandDto>, ValidationProblem, ProblemHttpResult>> Create(
-        CommandUpsertRequest req, HttpContext http, CmdManagerDbContext db, LibraryService lib, CancellationToken ct)
+        CommandUpsertRequest req, HttpContext http, CmdManagerDbContext db, LibraryService lib, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, wsProblem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (wsProblem is not null)
+            return wsProblem;
         var userId = http.User.UserId();
         if (Validate(req, lib, isCreate: true) is { } problem)
             return problem;
         var path = LibraryPath.Parse(req.RelativePath);
-        if (await lib.PathTakenAsync(userId, path.Key, ct: ct))
+        if (await lib.PathTakenAsync(userId, workspace!.Id, path.Key, ct: ct))
             return TypedResults.Problem($"'{path.Value}' already exists in your library.", statusCode: StatusCodes.Status409Conflict);
 
         var now = lib.Now;
-        var cmd = new Command { UserId = userId, CreatedUtc = now, UpdatedUtc = now };
+        var cmd = new Command { UserId = userId, WorkspaceId = workspace.Id, CreatedUtc = now, UpdatedUtc = now };
         cmd.SetPath(path);
         cmd.Kind = req.Kind ?? path.Kind;
         cmd.Description = LibraryService.CleanDescription(req.Description);
@@ -94,10 +106,13 @@ public static class CommandEndpoints
     }
 
     internal static async Task<Results<Ok<CommandDto>, NotFound, ValidationProblem, ProblemHttpResult>> Update(
-        int id, CommandUpsertRequest req, HttpContext http, CmdManagerDbContext db, LibraryService lib, CancellationToken ct)
+        int id, CommandUpsertRequest req, HttpContext http, CmdManagerDbContext db, LibraryService lib, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, wsProblem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (wsProblem is not null)
+            return wsProblem;
         var userId = http.User.UserId();
-        var cmd = await db.Commands.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId, ct);
+        var cmd = await db.Commands.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id, ct);
         if (cmd is null)
             return TypedResults.NotFound();
         if (Validate(req, lib, isCreate: false) is { } problem)
@@ -108,7 +123,7 @@ public static class CommandEndpoints
         var path = LibraryPath.Parse(req.RelativePath);
         if (path.Key != cmd.PathKey)
         {
-            if (await lib.PathTakenAsync(userId, path.Key, exceptCommandId: cmd.Id, ct: ct))
+            if (await lib.PathTakenAsync(userId, workspace!.Id, path.Key, exceptCommandId: cmd.Id, ct: ct))
                 return TypedResults.Problem($"'{path.Value}' already exists in your library.", statusCode: StatusCodes.Status409Conflict);
             cmd.SetPath(path);
         }
@@ -130,10 +145,13 @@ public static class CommandEndpoints
 
     /// <summary>Content-only update used by "Sync local changes to DB" (keeps name, description and tags).</summary>
     internal static async Task<Results<Ok<CommandDto>, NotFound, ProblemHttpResult>> ReplaceContent(
-        int id, HttpRequest request, CmdManagerDbContext db, LibraryService lib, CancellationToken ct)
+        int id, HttpRequest request, CmdManagerDbContext db, LibraryService lib, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, wsProblem) = await WorkspaceHttp.RequireAsync(request.HttpContext, workspaces, ct);
+        if (wsProblem is not null)
+            return wsProblem;
         var userId = request.HttpContext.User.UserId();
-        var cmd = await db.Commands.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId, ct);
+        var cmd = await db.Commands.SingleOrDefaultAsync(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id, ct);
         if (cmd is null)
             return TypedResults.NotFound();
         var expected = LibraryService.ExpectedHash(request.Headers.IfMatch.ToString());
@@ -159,16 +177,19 @@ public static class CommandEndpoints
 
     /// <summary>Optional ?expectedSha256= makes the delete fail with 409 if the command changed since the client saw it.</summary>
     internal static async Task<Results<NoContent, NotFound, ProblemHttpResult>> Delete(
-        int id, string? expectedSha256, HttpContext http, CmdManagerDbContext db, CancellationToken ct)
+        int id, string? expectedSha256, HttpContext http, CmdManagerDbContext db, WorkspaceService workspaces, CancellationToken ct)
     {
+        var (workspace, wsProblem) = await WorkspaceHttp.RequireAsync(http, workspaces, ct);
+        if (wsProblem is not null)
+            return wsProblem;
         var userId = http.User.UserId();
-        var current = await db.Commands.Where(x => x.Id == id && x.UserId == userId).Select(x => x.Sha256).SingleOrDefaultAsync(ct);
+        var current = await db.Commands.Where(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id).Select(x => x.Sha256).SingleOrDefaultAsync(ct);
         if (current is null)
             return TypedResults.NotFound();
         var expected = LibraryService.ExpectedHash(expectedSha256);
         if (expected is not null && !ContentHash.Equal(expected, current))
             return TypedResults.Problem("The command was changed on the server since your last sync.", statusCode: StatusCodes.Status409Conflict);
-        var n = await db.Commands.Where(x => x.Id == id && x.UserId == userId && x.Sha256 == current).ExecuteDeleteAsync(ct);
+        var n = await db.Commands.Where(x => x.Id == id && x.UserId == userId && x.WorkspaceId == workspace!.Id && x.Sha256 == current).ExecuteDeleteAsync(ct);
         return n == 0
             ? TypedResults.Problem("The command was changed on the server meanwhile.", statusCode: StatusCodes.Status409Conflict)
             : TypedResults.NoContent();

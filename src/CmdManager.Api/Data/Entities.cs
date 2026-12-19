@@ -18,6 +18,24 @@ public sealed class User
     public bool IsDisabled { get; set; }
 
     public List<RefreshToken> RefreshTokens { get; set; } = [];
+    public List<Workspace> Workspaces { get; set; } = [];
+}
+
+/// <summary>A named collection of commands and assets belonging to one user (e.g. Work vs Personal).</summary>
+public sealed class Workspace
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public User? User { get; set; }
+    public string Name { get; set; } = "";
+    /// <summary>Upper-invariant name; unique per user.</summary>
+    public string NormalizedName { get; set; } = "";
+    public bool IsDefault { get; set; }
+    public DateTime CreatedUtc { get; set; }
+    public DateTime UpdatedUtc { get; set; }
+
+    public List<Command> Commands { get; set; } = [];
+    public List<Asset> Assets { get; set; } = [];
 }
 
 public sealed class RefreshToken
@@ -38,13 +56,15 @@ public abstract class LibraryFile
     public int Id { get; set; }
     public int UserId { get; set; }
     public User? User { get; set; }
+    public int WorkspaceId { get; set; }
+    public Workspace? Workspace { get; set; }
     /// <summary>File name with extension, e.g. "g.cmd".</summary>
     public string Name { get; set; } = "";
     /// <summary>Folder relative to the library root ("" = root), forward slashes, e.g. "RDPs".</summary>
     public string Folder { get; set; } = "";
     /// <summary>Folder + "/" + Name, e.g. "RDPs/work.rdp".</summary>
     public string RelativePath { get; set; } = "";
-    /// <summary>Upper-invariant RelativePath; unique per user (case-insensitive identity on any collation).</summary>
+    /// <summary>Upper-invariant RelativePath; unique per workspace (case-insensitive identity on any collation).</summary>
     public string PathKey { get; set; } = "";
     public string? Description { get; set; }
     public long Size { get; set; }

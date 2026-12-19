@@ -30,6 +30,11 @@
                     <Separator Margin="6,2" />
                     <Button Content="Import folder..." Click="Import_Click" />
                     <Button Content="Open folder" Click="OpenFolder_Click" />
+                    <Separator Margin="6,2" />
+                    <TextBlock Text="Workspace:" VerticalAlignment="Center" Margin="4,0,4,0" />
+                    <ComboBox x:Name="WorkspaceBox" Width="150" DisplayMemberPath="Name" SelectionChanged="Workspace_Changed"
+                              ToolTip="Switch which collection of commands is on PATH" AutomationProperties.Name="Active workspace" />
+                    <Button Content="Manage..." Click="ManageWorkspaces_Click" ToolTip="Create, rename or delete workspaces" />
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" HorizontalAlignment="Right">
                     <TextBlock x:Name="UserText" VerticalAlignment="Center" Margin="6,0" Foreground="Gray" />
@@ -41,6 +46,10 @@
 
         <!-- status bar -->
         <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem>
+                <TextBlock x:Name="WorkspaceStatus" FontWeight="SemiBold" />
+            </StatusBarItem>
+            <Separator />
             <StatusBarItem>
                 <TextBlock x:Name="FolderStatus" />
             </StatusBarItem>
