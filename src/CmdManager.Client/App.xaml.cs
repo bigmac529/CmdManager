@@ -3,8 +3,10 @@ using System.Windows;
 using System.Windows.Threading;
 using CmdManager.Client.Services;
 using CmdManager.Client.Views;
+using CmdManager.Core.Contracts;
 using CmdManager.Core.Http;
 using CmdManager.Core.Sync;
+using CmdManager.Core.Workspaces;
 
 namespace CmdManager.Client;
 
@@ -19,6 +21,12 @@ public partial class App : Application
     public static AuthSession Session { get; } = new();
     public static CmdManagerApiClient Api { get; private set; } = null!;
     public static LibrarySyncService Sync { get; private set; } = null!;
+    public static PcWorkspaceApprovals Approvals { get; private set; } = new();
+    public static WorkspaceDto? ActiveWorkspace { get; set; }
+    public static string ActiveFilesFolder { get; set; } = AppPaths.DefaultCommandFolder;
+    /// <summary>Folder currently placed on PATH / in CMDS (the junction, or the workspace files folder if junctions failed).</summary>
+    public static string EffectivePathFolder { get; set; } = AppPaths.DefaultCommandFolder;
+    public static bool WorkspaceSyncBlocked { get; set; } = true;
 
     private bool _loginVisible;
 
@@ -29,6 +37,8 @@ public partial class App : Application
         SyntaxHighlighting.Register();
 
         Settings = ClientSettings.Load();
+        Approvals = PcWorkspaceApprovals.Load(AppPaths.WorkspaceApprovalsFile);
+        EffectivePathFolder = Settings.CommandFolder;
         Session.Restore(TokenStore.Load());
         Session.Changed += (_, s) => TokenStore.Save(s);
         CreateApi(Settings.ServerUrl);
@@ -65,7 +75,35 @@ public partial class App : Application
     {
         Api?.Dispose();
         Api = CmdManagerApiClient.Create(serverUrl, Session);
-        Sync = new LibrarySyncService(Api, AppPaths.SyncStateFile);
+        BindWorkspace(Settings.ActiveWorkspaceId);
+    }
+
+    public static WorkspaceLayout Layout
+    {
+        get
+        {
+            var layout = new WorkspaceLayout(AppPaths.DataDir, Settings.CommandFolder);
+            layout.BindScope(Settings.ServerUrl, Session.Current?.User.Id);
+            return layout;
+        }
+    }
+
+    /// <summary>Points the API client and sync service at one workspace and its local files/state.</summary>
+    public static void BindWorkspace(int? workspaceId)
+    {
+        Approvals.BindScope(Settings.ServerUrl, Session.Current?.User.Id);
+        Api.WorkspaceId = workspaceId;
+        if (workspaceId is int id)
+        {
+            Layout.EnsureWorkspaceStore(id);
+            ActiveFilesFolder = Layout.WorkspaceFiles(id);
+            Sync = new LibrarySyncService(Api, Layout.WorkspaceSyncState(id), id);
+        }
+        else
+        {
+            ActiveFilesFolder = Settings.CommandFolder;
+            Sync = new LibrarySyncService(Api, AppPaths.SyncStateFile);
+        }
     }
 
     /// <summary>Switches to another server URL (clears the session: tokens are per server).</summary>
@@ -76,7 +114,9 @@ public partial class App : Application
             return;
         Session.Set(null);
         Settings.ServerUrl = normalized;
+        Settings.ActiveWorkspaceId = null;
         Settings.Save();
+        Approvals.BindScope(normalized, null);
         CreateApi(normalized);
     }
 

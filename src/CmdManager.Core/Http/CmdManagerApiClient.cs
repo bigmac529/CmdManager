@@ -75,6 +75,15 @@ public sealed class CmdManagerApiClient : IDisposable
 
     public bool IsLoggedIn => AuthSession.IsLoggedIn;
 
+    /// <summary>
+    /// Active workspace sent as <c>X-Workspace-Id</c> on library requests. Null uses the account's default workspace
+    /// (so older clients keep working after the workspaces migration).
+    /// </summary>
+    public int? WorkspaceId { get; set; }
+
+    /// <summary>Header the API reads to scope commands, assets and library sync to one workspace.</summary>
+    public const string WorkspaceHeaderName = "X-Workspace-Id";
+
     // ---------------- auth ----------------
 
     public Task<AuthConfigDto> GetAuthConfigAsync(CancellationToken ct = default) =>
@@ -193,7 +202,28 @@ public sealed class CmdManagerApiClient : IDisposable
     // ---------------- library ----------------
 
     public Task<ManifestDto> GetManifestAsync(CancellationToken ct = default) =>
-        SendAsync<ManifestDto>(() => new HttpRequestMessage(HttpMethod.Get, "library/manifest"), ct);
+        GetManifestAsync(workspaceId: null, ct);
+
+    /// <summary>Manifest for a specific workspace (used by the per-PC sync confirmation before switching).</summary>
+    public Task<ManifestDto> GetManifestAsync(int? workspaceId, CancellationToken ct = default) =>
+        SendAsync<ManifestDto>(() => WithWorkspace(new HttpRequestMessage(HttpMethod.Get, "library/manifest"), workspaceId), ct);
+
+    // ---------------- workspaces ----------------
+
+    public Task<List<WorkspaceDto>> ListWorkspacesAsync(CancellationToken ct = default) =>
+        SendAsync<List<WorkspaceDto>>(() => new HttpRequestMessage(HttpMethod.Get, "workspaces"), ct);
+
+    public Task<WorkspaceDto> GetWorkspaceAsync(int id, CancellationToken ct = default) =>
+        SendAsync<WorkspaceDto>(() => new HttpRequestMessage(HttpMethod.Get, $"workspaces/{id}"), ct);
+
+    public Task<WorkspaceDto> CreateWorkspaceAsync(WorkspaceUpsertRequest request, CancellationToken ct = default) =>
+        SendAsync<WorkspaceDto>(() => Json(HttpMethod.Post, "workspaces", request), ct);
+
+    public Task<WorkspaceDto> RenameWorkspaceAsync(int id, WorkspaceUpsertRequest request, CancellationToken ct = default) =>
+        SendAsync<WorkspaceDto>(() => Json(HttpMethod.Put, $"workspaces/{id}", request), ct);
+
+    public Task DeleteWorkspaceAsync(int id, CancellationToken ct = default) =>
+        SendAsync(() => new HttpRequestMessage(HttpMethod.Delete, $"workspaces/{id}"), ct);
 
     public Task<ImportResult> ImportAsync(ImportRequest request, CancellationToken ct = default) =>
         SendAsync<ImportResult>(() => Json(HttpMethod.Post, "library/import", request), ct);
@@ -255,6 +285,7 @@ public sealed class CmdManagerApiClient : IDisposable
     {
         using var req = factory();
         EnsureRelative(req.RequestUri);
+        AttachWorkspace(req);
         var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
         try
         {
@@ -301,6 +332,21 @@ public sealed class CmdManagerApiClient : IDisposable
         }
 
         throw new ApiException(resp.StatusCode, message);
+    }
+
+    private void AttachWorkspace(HttpRequestMessage request)
+    {
+        if (request.Headers.Contains(WorkspaceHeaderName))
+            return;
+        if (WorkspaceId is int id)
+            request.Headers.TryAddWithoutValidation(WorkspaceHeaderName, id.ToString());
+    }
+
+    private static HttpRequestMessage WithWorkspace(HttpRequestMessage request, int? workspaceId)
+    {
+        if (workspaceId is int id)
+            request.Headers.TryAddWithoutValidation(WorkspaceHeaderName, id.ToString());
+        return request;
     }
 
     public void Dispose()

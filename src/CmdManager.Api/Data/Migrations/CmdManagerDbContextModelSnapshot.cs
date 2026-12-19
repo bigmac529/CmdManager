@@ -78,9 +78,14 @@ namespace CmdManager.Api.Data.Migrations
                     b.Property<int>("UserId")
                         .HasColumnType("int");
 
+                    b.Property<int>("WorkspaceId")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId", "PathKey")
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("WorkspaceId", "PathKey")
                         .IsUnique();
 
                     b.ToTable("Assets", (string)null);
@@ -157,11 +162,16 @@ namespace CmdManager.Api.Data.Migrations
                     b.Property<int>("UserId")
                         .HasColumnType("int");
 
+                    b.Property<int>("WorkspaceId")
+                        .HasColumnType("int");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("UserId", "Kind");
+                    b.HasIndex("UserId");
 
-                    b.HasIndex("UserId", "PathKey")
+                    b.HasIndex("WorkspaceId", "Kind");
+
+                    b.HasIndex("WorkspaceId", "PathKey")
                         .IsUnique();
 
                     b.ToTable("Commands", (string)null);
@@ -253,15 +263,63 @@ namespace CmdManager.Api.Data.Migrations
                     b.ToTable("Users", (string)null);
                 });
 
+            modelBuilder.Entity("CmdManager.Api.Data.Workspace", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsDefault")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("UpdatedUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "IsDefault");
+
+                    b.HasIndex("UserId", "NormalizedName")
+                        .IsUnique();
+
+                    b.ToTable("Workspaces", (string)null);
+                });
+
             modelBuilder.Entity("CmdManager.Api.Data.Asset", b =>
                 {
                     b.HasOne("CmdManager.Api.Data.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CmdManager.Api.Data.Workspace", "Workspace")
+                        .WithMany("Assets")
+                        .HasForeignKey("WorkspaceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("User");
+
+                    b.Navigation("Workspace");
                 });
 
             modelBuilder.Entity("CmdManager.Api.Data.Command", b =>
@@ -269,10 +327,18 @@ namespace CmdManager.Api.Data.Migrations
                     b.HasOne("CmdManager.Api.Data.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CmdManager.Api.Data.Workspace", "Workspace")
+                        .WithMany("Commands")
+                        .HasForeignKey("WorkspaceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("User");
+
+                    b.Navigation("Workspace");
                 });
 
             modelBuilder.Entity("CmdManager.Api.Data.RefreshToken", b =>
@@ -286,9 +352,29 @@ namespace CmdManager.Api.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("CmdManager.Api.Data.Workspace", b =>
+                {
+                    b.HasOne("CmdManager.Api.Data.User", "User")
+                        .WithMany("Workspaces")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("CmdManager.Api.Data.User", b =>
                 {
                     b.Navigation("RefreshTokens");
+
+                    b.Navigation("Workspaces");
+                });
+
+            modelBuilder.Entity("CmdManager.Api.Data.Workspace", b =>
+                {
+                    b.Navigation("Assets");
+
+                    b.Navigation("Commands");
                 });
 #pragma warning restore 612, 618
         }

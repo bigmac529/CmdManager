@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using CmdManager.Api.Data;
+using CmdManager.Api.Library;
 using CmdManager.Core.Contracts;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
@@ -33,7 +34,7 @@ public static partial class AuthEndpoints
 
     internal static async Task<Results<Created<AuthResponse>, ValidationProblem, ProblemHttpResult>> Register(
         RegisterRequest req, HttpContext http, CmdManagerDbContext db, IOptions<AuthOptions> authOptions, TokenService tokens,
-        IPasswordHasher<User> hasher, TimeProvider time, CancellationToken ct)
+        IPasswordHasher<User> hasher, TimeProvider time, WorkspaceService workspaces, CancellationToken ct)
     {
         var opts = authOptions.Value;
         if (!opts.AllowRegistration)
@@ -78,12 +79,13 @@ public static partial class AuthEndpoints
         user.LastLoginUtc = user.CreatedUtc;
         var auth = tokens.Issue(user, db);
         await db.SaveChangesAsync(ct);
+        await workspaces.EnsureDefaultAsync(user.Id, ct);
         return TypedResults.Created($"{http.Request.PathBase}/auth/me", auth);
     }
 
     internal static async Task<Results<Ok<AuthResponse>, ProblemHttpResult>> Login(
         LoginRequest req, CmdManagerDbContext db, IOptions<AuthOptions> authOptions, TokenService tokens,
-        IPasswordHasher<User> hasher, TimeProvider time, CancellationToken ct)
+        IPasswordHasher<User> hasher, TimeProvider time, WorkspaceService workspaces, CancellationToken ct)
     {
         var opts = authOptions.Value;
         var now = time.GetUtcNow().UtcDateTime;
@@ -122,6 +124,7 @@ public static partial class AuthEndpoints
 
         var auth = tokens.Issue(user, db);
         await db.SaveChangesAsync(ct);
+        await workspaces.EnsureDefaultAsync(user.Id, ct);
         return TypedResults.Ok(auth);
     }
 

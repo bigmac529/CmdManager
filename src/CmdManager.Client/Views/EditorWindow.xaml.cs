@@ -121,11 +121,16 @@ public partial class EditorWindow : Window
     {
         if (_dirty && !await SaveAsync())
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            StatusText.Text = $"This workspace is not approved for {Environment.MachineName}, so its files were not written or run.";
+            return;
+        }
         try
         {
             var entry = new ManifestEntry(LibraryItemType.Command, _command.Id, _command.RelativePath, _command.Sha256, _command.Size, _command.UpdatedUtc);
-            var path = await App.Sync.WriteLocalAsync(App.Settings.CommandFolder, entry);
-            CommandRunner.Run(path, ArgsBox.Text, App.Settings, App.Settings.CommandFolder);
+            var path = await App.Sync.WriteLocalAsync(App.ActiveFilesFolder, entry);
+            CommandRunner.Run(path, ArgsBox.Text, App.Settings, App.EffectivePathFolder);
         }
         catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException or InvalidDataException or System.ComponentModel.Win32Exception)
         {

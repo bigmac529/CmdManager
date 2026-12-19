@@ -62,6 +62,11 @@ public class ClientRouteContractTests
         await api.GetAssetContentAsync(1);
         await api.GetManifestAsync();
         await api.ImportAsync(new ImportRequest([]));
+        await api.ListWorkspacesAsync();
+        await api.GetWorkspaceAsync(1);
+        await api.CreateWorkspaceAsync(new WorkspaceUpsertRequest("Work"));
+        await api.RenameWorkspaceAsync(1, new WorkspaceUpsertRequest("Personal"));
+        await api.DeleteWorkspaceAsync(1);
         return recorder.Requests;
     }
 
@@ -69,7 +74,7 @@ public class ClientRouteContractTests
     public async Task Every_client_request_matches_an_api_endpoint_for_its_method()
     {
         var requests = await RecordClientCallsAsync();
-        Assert.Equal(22, requests.Count);
+        Assert.Equal(27, requests.Count);
         Assert.Contains(("PUT", "/api/commands/1"), requests);
         Assert.Contains(("PUT", "/api/assets/1/content"), requests);
         Assert.Contains(("POST", "/api/assets"), requests);

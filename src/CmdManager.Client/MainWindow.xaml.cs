@@ -12,6 +12,7 @@ using CmdManager.Core;
 using CmdManager.Core.Contracts;
 using CmdManager.Core.Http;
 using CmdManager.Core.Sync;
+using CmdManager.Core.Workspaces;
 using Microsoft.Win32;
 
 namespace CmdManager.Client;
@@ -29,7 +30,10 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchDebounce = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private FileSystemWatcher? _watcher;
     private bool _busy;
+    private bool _switchingWorkspace;
+    private Task? _recoverInFlight;
     private bool _closingForLogin;
+    private bool _loadingWorkspaces;
 
     public MainWindow()
     {
@@ -50,7 +54,10 @@ public partial class MainWindow : Window
     public bool IsSwitchingToLogin => _closingForLogin;
 
     private static ClientSettings Settings => App.Settings;
-    private static string Folder => Settings.CommandFolder;
+    /// <summary>Real files for the active workspace (not the PATH junction).</summary>
+    private static string Folder => App.ActiveFilesFolder;
+    /// <summary>Folder currently on PATH / in CMDS.</summary>
+    private static string PathFolder => App.EffectivePathFolder;
     private LibraryItem? Selected => ItemsList.SelectedItem as LibraryItem;
 
     // ------------------------------------------------------------ lifecycle
@@ -58,6 +65,10 @@ public partial class MainWindow : Window
     private async Task StartupAsync()
     {
         UserText.Text = App.Session.Current?.User.UserName is { } u ? $"Signed in as {u}" : "";
+        App.WorkspaceSyncBlocked = true; // fail closed until a workspace is resolved and approved
+        await LoadWorkspacesAsync(selectActive: true);
+        PreserveLegacyCommandFolder();
+        await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
         EnsureEnvironment();                 // first-run "installation": folder, PATH, CMDS, .csx integration
         await RefreshListAsync();
         await PullAsync(background: false);  // startup sync (DB → folder)
@@ -108,8 +119,8 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(Folder);
             if (Settings.ManagePath)
             {
-                UserEnvironment.EnsureOnPath(Folder);
-                UserEnvironment.SetCmds(Folder);
+                UserEnvironment.EnsureOnPath(PathFolder);
+                UserEnvironment.SetCmds(PathFolder);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -135,10 +146,23 @@ public partial class MainWindow : Window
 
     public void UpdateEnvironmentStatus()
     {
-        var onPath = UserEnvironment.IsOnUserPath(Folder);
-        FolderStatus.Text = $"Command folder: {Folder}" + (onPath ? " (on PATH)" : " (not on PATH)");
+        var onPath = UserEnvironment.IsOnUserPath(PathFolder);
+        FolderStatus.Text = $"Command folder: {PathFolder}" + (onPath ? " (on PATH)" : " (not on PATH)");
         FolderStatus.Foreground = onPath ? System.Windows.Media.Brushes.Black : System.Windows.Media.Brushes.DarkRed;
         CsxStatus.Text = ".csx executable: " + CsxIntegration.GetStatus().Summary;
+        var ws = App.ActiveWorkspace;
+        if (App.WorkspaceSyncBlocked)
+        {
+            WorkspaceStatus.Text = ws is null
+                ? "Workspace list unavailable — files were not downloaded"
+                : $"Workspace \"{ws.Name}\" is not approved for {Environment.MachineName} — files were not downloaded";
+            WorkspaceStatus.Foreground = System.Windows.Media.Brushes.DarkRed;
+        }
+        else
+        {
+            WorkspaceStatus.Text = ws is null ? "Workspace: (none)" : $"Workspace: {ws.Name}";
+            WorkspaceStatus.Foreground = System.Windows.Media.Brushes.Black;
+        }
     }
 
     // ------------------------------------------------------------ list
@@ -342,13 +366,19 @@ public partial class MainWindow : Window
         var item = Selected;
         if (item is null)
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            MessageBox.Show(this, $"This workspace is not approved for {Environment.MachineName}, so its files were not written or run.",
+                "CmdManager", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var args = InputDialog.Ask(this, "Run", $"Arguments for {item.Name}:");
         if (args is null)
             return;
         try
         {
             var path = await App.Sync.WriteLocalAsync(Folder, item.ToManifestEntry());
-            CommandRunner.Run(path, args, Settings, Folder);
+            CommandRunner.Run(path, args, Settings, PathFolder);
         }
         catch (Exception ex) when (IsExpected(ex) || ex is System.ComponentModel.Win32Exception)
         {
@@ -362,6 +392,7 @@ public partial class MainWindow : Window
 
     private async void SyncNow_Click(object sender, RoutedEventArgs e)
     {
+        await RecoverWorkspaceAsync(promptIfNeeded: true);
         await PullAsync(background: false);
         await RefreshListAsync();
     }
@@ -369,8 +400,17 @@ public partial class MainWindow : Window
     /// <summary>DB → folder: write new/changed files, delete files removed from the DB (only ones this app wrote).</summary>
     private async Task PullAsync(bool background)
     {
-        if (_busy || !App.Session.IsLoggedIn)
+        if (_busy || _switchingWorkspace || !App.Session.IsLoggedIn)
             return;
+        if (App.ActiveWorkspace is null)
+            await RecoverWorkspaceAsync(promptIfNeeded: !background);
+        if (App.WorkspaceSyncBlocked)
+        {
+            SyncStatus.Text = App.ActiveWorkspace is null
+                ? "Sync blocked: the workspace list could not be loaded."
+                : $"Sync blocked: workspace is not approved for {Environment.MachineName}.";
+            return;
+        }
         _busy = true;
         try
         {
@@ -405,8 +445,14 @@ public partial class MainWindow : Window
     /// <summary>Folder → DB, after confirmation; conflicts are resolved one by one.</summary>
     private async void Push_Click(object sender, RoutedEventArgs e)
     {
-        if (_busy)
+        if (_busy || _switchingWorkspace)
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            MessageBox.Show(this, $"This workspace is not approved for {Environment.MachineName}. Approve it before syncing local changes.",
+                "CmdManager", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         _busy = true;
         PushButton.IsEnabled = false;
         try
@@ -477,6 +523,8 @@ public partial class MainWindow : Window
 
     private async Task WriteLocalAsync(ManifestEntry entry)
     {
+        if (App.WorkspaceSyncBlocked)
+            return;
         try
         {
             await App.Sync.WriteLocalAsync(Folder, entry);
@@ -547,6 +595,8 @@ public partial class MainWindow : Window
             "Import folder", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
         if (answer == MessageBoxResult.Cancel)
             return;
+        if (_switchingWorkspace)
+            return;
 
         _busy = true;
         try
@@ -572,20 +622,25 @@ public partial class MainWindow : Window
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        Directory.CreateDirectory(Folder);
-        CommandRunner.OpenFolder(Folder);
+        Directory.CreateDirectory(PathFolder);
+        CommandRunner.OpenFolder(PathFolder);
     }
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var oldFolder = Folder;
+        var oldFolder = PathFolder;
         new SettingsWindow { Owner = this }.ShowDialog();
         ConfigureTimer();
         UpdateEnvironmentStatus();
-        if (!string.Equals(oldFolder, Folder, StringComparison.OrdinalIgnoreCase))
+        await RecoverWorkspaceAsync(promptIfNeeded: false);
+        if (!string.Equals(oldFolder, PathFolder, StringComparison.OrdinalIgnoreCase) || !App.WorkspaceSyncBlocked)
         {
             StartWatcher();
             await PullAsync(background: false);
+        }
+        else
+        {
+            UpdateEnvironmentStatus();
         }
     }
 
@@ -601,6 +656,295 @@ public partial class MainWindow : Window
             AppPaths.Log("Logout: " + ex.Message);
         }
         ((App)Application.Current).ReturnToLogin(null);
+    }
+
+    // ------------------------------------------------------------ workspaces
+
+    /// <summary>
+    /// Moves a pre-workspace command folder into the workspace that already owned those local files.
+    /// This does not download anything and does not approve a different workspace.
+    /// </summary>
+    private void PreserveLegacyCommandFolder()
+    {
+        var layout = App.Layout;
+        if (!layout.PathFolderHasLegacyFiles())
+            return;
+        var loaded = WorkspaceBox.Items.OfType<WorkspaceDto>().ToList();
+        var ownerId = loaded.FirstOrDefault(w => w.Id == Settings.ActiveWorkspaceId)?.Id
+                      ?? loaded.FirstOrDefault(w => w.IsDefault)?.Id
+                      ?? App.ActiveWorkspace?.Id;
+        if (ownerId is not int id)
+            return;
+        layout.MigrateLegacyPathFolder(id);
+        layout.MigrateLegacySyncState(id, AppPaths.SyncStateFile);
+        // Recreate the PATH junction so commands already on this PC stay runnable even if the user
+        // declines downloading this workspace from the server.
+        var activation = layout.Activate(id);
+        App.ActiveFilesFolder = activation.FilesFolder;
+        App.EffectivePathFolder = activation.PathFolder;
+    }
+
+    /// <summary>
+    /// Reloads workspaces after a failed startup list. Prompts only when <paramref name="promptIfNeeded"/> is true
+    /// and the workspace still needs approval. Background recovery never opens the confirmation dialog.
+    /// </summary>
+    private async Task RecoverWorkspaceAsync(bool promptIfNeeded)
+    {
+        while (_recoverInFlight is { IsCompleted: false } inflight)
+        {
+            try
+            {
+                await inflight;
+            }
+            catch (Exception ex)
+            {
+                // The earlier attempt failed. This caller retries instead of rethrowing that failure.
+                AppPaths.Log("Workspace recovery: " + ex.Message);
+            }
+        }
+
+        if (App.ActiveWorkspace is not null && !App.WorkspaceSyncBlocked)
+            return;
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _recoverInFlight = done.Task;
+        try
+        {
+            var previousFolder = App.ActiveFilesFolder;
+            if (App.ActiveWorkspace is null)
+            {
+                await LoadWorkspacesAsync(selectActive: true);
+                PreserveLegacyCommandFolder();
+            }
+
+            if (App.ActiveWorkspace is { } workspace)
+            {
+                App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
+                if (!App.Approvals.NeedsConfirmation(workspace.Id))
+                    await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: false);
+                else if (promptIfNeeded)
+                    await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
+            }
+
+            if (!string.Equals(previousFolder, App.ActiveFilesFolder, StringComparison.OrdinalIgnoreCase))
+                StartWatcher();
+            done.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            App.WorkspaceSyncBlocked = true;
+            SyncStatus.Text = "Could not recover workspace: " + ex.Message;
+            AppPaths.Log("Workspace recovery: " + ex);
+            done.TrySetException(ex);
+            _ = done.Task.Exception;
+            if (!IsExpected(ex))
+                throw;
+        }
+    }
+
+    private async Task LoadWorkspacesAsync(bool selectActive)
+    {
+        _loadingWorkspaces = true;
+        try
+        {
+            var list = await App.Api.ListWorkspacesAsync();
+            WorkspaceBox.ItemsSource = list;
+            var wanted = Settings.ActiveWorkspaceId ?? list.FirstOrDefault(w => w.IsDefault)?.Id ?? list.FirstOrDefault()?.Id;
+            var selected = list.FirstOrDefault(w => w.Id == wanted) ?? list.FirstOrDefault();
+            if (selectActive)
+                WorkspaceBox.SelectedItem = selected;
+            App.ActiveWorkspace = selected;
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            SyncStatus.Text = "Could not load workspaces: " + ex.Message;
+        }
+        finally
+        {
+            _loadingWorkspaces = false;
+        }
+    }
+
+    /// <summary>
+    /// Confirms (when required) that the selected workspace may be downloaded to this PC, then retargets the
+    /// PATH junction. On decline, PATH and local files stay as they were.
+    /// </summary>
+    private async Task<bool> EnsureActiveWorkspaceReadyAsync(bool promptIfNeeded)
+    {
+        var workspace = App.ActiveWorkspace ?? WorkspaceBox.SelectedItem as WorkspaceDto;
+        if (workspace is null)
+        {
+            App.WorkspaceSyncBlocked = true;
+            UpdateEnvironmentStatus();
+            SyncStatus.Text = "No workspace is available, so files were not downloaded to this PC.";
+            return false;
+        }
+
+        App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
+        var layout = App.Layout;
+
+        if (promptIfNeeded && App.Approvals.NeedsConfirmation(workspace.Id))
+        {
+            IReadOnlyList<string> files;
+            try
+            {
+                var manifest = await App.Api.GetManifestAsync(workspace.Id);
+                files = manifest.Items.Select(i => i.RelativePath).ToList();
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                files = ["(could not list files: " + ex.Message + ")"];
+            }
+
+            var confirmed = WorkspaceSyncConfirmDialog.Confirm(this, workspace.Name, Environment.MachineName, files);
+            if (!WorkspaceSyncGate.MaySync(App.Approvals, workspace.Id, confirmed))
+            {
+                App.WorkspaceSyncBlocked = true;
+                UpdateEnvironmentStatus();
+                SyncStatus.Text = $"Did not download workspace \"{workspace.Name}\" onto {Environment.MachineName}.";
+                return false;
+            }
+
+            WorkspaceSyncGate.RecordApproval(App.Approvals, workspace.Id);
+            App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
+        }
+        else if (!WorkspaceSyncGate.MaySync(App.Approvals, workspace.Id, userConfirmed: null))
+        {
+            App.WorkspaceSyncBlocked = true;
+            UpdateEnvironmentStatus();
+            return false;
+        }
+
+        App.BindWorkspace(workspace.Id);
+        Settings.ActiveWorkspaceId = workspace.Id;
+        Settings.Save();
+        App.ActiveWorkspace = workspace;
+
+        var previousPath = App.EffectivePathFolder;
+        var activation = layout.Activate(workspace.Id);
+        App.ActiveFilesFolder = activation.FilesFolder;
+        App.EffectivePathFolder = activation.PathFolder;
+        if (Settings.ManagePath)
+        {
+            UserEnvironment.EnsureOnPath(activation.PathFolder, previousFolder: string.Equals(previousPath, activation.PathFolder, StringComparison.OrdinalIgnoreCase) ? null : previousPath);
+            UserEnvironment.SetCmds(activation.PathFolder);
+        }
+
+        App.WorkspaceSyncBlocked = false;
+        UpdateEnvironmentStatus();
+        return true;
+    }
+
+    private async void Workspace_Changed(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (_loadingWorkspaces || WorkspaceBox.SelectedItem is not WorkspaceDto next)
+            return;
+        if (App.ActiveWorkspace?.Id == next.Id && !App.WorkspaceSyncBlocked)
+            return;
+        if (_busy || _switchingWorkspace)
+        {
+            _loadingWorkspaces = true;
+            WorkspaceBox.SelectedItem = App.ActiveWorkspace;
+            _loadingWorkspaces = false;
+            SyncStatus.Text = "Wait for the current sync or import to finish before switching workspaces.";
+            return;
+        }
+
+        var previous = App.ActiveWorkspace;
+        var previousBoundId = App.Api.WorkspaceId;
+        var previousFiles = App.ActiveFilesFolder;
+        var previousPath = App.EffectivePathFolder;
+        var previousBlocked = App.WorkspaceSyncBlocked;
+        _switchingWorkspace = true;
+        var switched = false;
+        try
+        {
+            var pending = Directory.Exists(Folder) ? App.Sync.DetectLocalChanges(Folder) : [];
+            if (pending.Count > 0)
+            {
+                var answer = MessageBox.Show(this,
+                    $"Workspace \"{previous?.Name}\" has {pending.Count} local change(s) that are not in the database.\n"
+                    + "Those files stay in that workspace's folder and will not be overwritten.\n\nSwitch anyway?",
+                    "Switch workspace", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    _loadingWorkspaces = true;
+                    WorkspaceBox.SelectedItem = previous;
+                    _loadingWorkspaces = false;
+                    return;
+                }
+            }
+
+            App.ActiveWorkspace = next;
+            if (!await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true))
+            {
+                _loadingWorkspaces = true;
+                WorkspaceBox.SelectedItem = previous;
+                App.ActiveWorkspace = previous;
+                _loadingWorkspaces = false;
+                // Rebind the workspace that was actually in use. The selected workspace may never
+                // have been activated, and binding it here would let a later pull write it into
+                // the folder that is still on PATH.
+                App.BindWorkspace(previousBoundId);
+                App.ActiveFilesFolder = previousFiles;
+                App.EffectivePathFolder = previousPath;
+                App.WorkspaceSyncBlocked = previousBlocked;
+                StartWatcher();
+                UpdateEnvironmentStatus();
+                return;
+            }
+
+            StartWatcher();
+            await RefreshListAsync();
+            switched = true;
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            ShowError(ex);
+        }
+        finally
+        {
+            _switchingWorkspace = false;
+        }
+        // Pull after the switch flag is cleared. PullAsync returns immediately while a switch is in progress.
+        if (switched)
+            await PullAsync(background: false);
+    }
+
+    private async void ManageWorkspaces_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _switchingWorkspace)
+        {
+            SyncStatus.Text = "Wait for the current sync or import to finish before managing workspaces.";
+            return;
+        }
+        var dialog = new ManageWorkspacesWindow { Owner = this };
+        dialog.ShowDialog();
+        if (!dialog.Changed)
+            return;
+        _switchingWorkspace = true;
+        try
+        {
+            var previousId = App.ActiveWorkspace?.Id;
+            await LoadWorkspacesAsync(selectActive: true);
+            if (App.ActiveWorkspace?.Id != previousId)
+            {
+                if (!await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true) && App.ActiveWorkspace is { } replacement)
+                {
+                    // The previous workspace is gone. Bind the replacement so the library list works, but do not
+                    // download or retarget PATH until this PC approves it.
+                    App.BindWorkspace(replacement.Id);
+                    App.WorkspaceSyncBlocked = true;
+                }
+            }
+            StartWatcher();
+            await RefreshListAsync();
+        }
+        finally
+        {
+            _switchingWorkspace = false;
+        }
+        await PullAsync(background: false);
     }
 
     // ------------------------------------------------------------ helpers

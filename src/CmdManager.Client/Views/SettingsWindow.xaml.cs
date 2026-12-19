@@ -1,6 +1,9 @@
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using CmdManager.Client.Services;
+using CmdManager.Core.Contracts;
+using CmdManager.Core.Http;
 using Microsoft.Win32;
 
 namespace CmdManager.Client.Views;
@@ -19,13 +22,80 @@ public partial class SettingsWindow : Window
         SyncMinutesBox.Text = Settings.BackgroundSyncMinutes.ToString();
         KeepOpenBox.IsChecked = Settings.KeepRunWindowOpen;
         ServerText.Text = $"Server: {Settings.ServerUrl}  (change it on the login window)  ·  Data: {AppPaths.DataDir}";
+        ConfirmEverySwitchBox.IsChecked = App.Approvals.RequireConfirmEverySwitch;
+        MachineText.Text = $"This PC: {Environment.MachineName}";
         RefreshStatus();
-        Loaded += async (_, _) => await CheckDotnetScriptAsync();
+        Loaded += async (_, _) =>
+        {
+            await CheckDotnetScriptAsync();
+            await LoadApprovalsAsync();
+        };
+    }
+
+    private sealed record ApprovalRow(int Id, string Display);
+
+    private async Task LoadApprovalsAsync()
+    {
+        try
+        {
+            var workspaces = await App.Api.ListWorkspacesAsync();
+            App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
+            ApprovalList.ItemsSource = workspaces.Select(w => new ApprovalRow(w.Id,
+                $"{w.Name}: {(App.Approvals.IsApproved(w.Id) ? "approved on this PC" : "not approved")}")).ToList();
+            ApprovalList.DisplayMemberPath = "Display";
+        }
+        catch (Exception ex) when (ex is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            ApprovalList.ItemsSource = App.Approvals.CurrentApprovedIds
+                .Select(id => new ApprovalRow(id, $"Workspace {id}: approved on this PC")).ToList();
+            ApprovalList.DisplayMemberPath = "Display";
+            StatusText.Text = "Could not refresh workspace list: " + ex.Message;
+        }
+    }
+
+    private async void RevokeApproval_Click(object sender, RoutedEventArgs e)
+    {
+        if (ApprovalList.SelectedItem is not ApprovalRow row)
+            return;
+        App.Approvals.Revoke(row.Id);
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
+        if (App.ActiveWorkspace?.Id == row.Id)
+            App.WorkspaceSyncBlocked = true;
+        StatusText.Text = "Approval revoked. This workspace will not be synced to this PC until you approve it again.";
+        await LoadApprovalsAsync();
+    }
+
+    private async void ApproveWorkspace_Click(object sender, RoutedEventArgs e)
+    {
+        if (ApprovalList.SelectedItem is not ApprovalRow row)
+            return;
+        App.Approvals.Approve(row.Id);
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
+        var active = App.ActiveWorkspace?.Id == row.Id;
+        if (!active)
+        {
+            StatusText.Text = "Workspace approved for this PC. It will download when you switch to it.";
+        }
+        else if (!App.WorkspaceSyncBlocked)
+        {
+            // Already active and syncing. Approving again must not block the current workspace.
+            StatusText.Text = "Workspace approved for this PC.";
+        }
+        else if (App.Approvals.RequireConfirmEverySwitch)
+        {
+            StatusText.Text = "Workspace approved for this PC. Use Sync now to confirm the download.";
+        }
+        else
+        {
+            // Stay blocked until the main window activates the workspace and retargets PATH.
+            StatusText.Text = "Workspace approved for this PC. Close Settings to download it and update PATH.";
+        }
+        await LoadApprovalsAsync();
     }
 
     private void RefreshStatus()
     {
-        var onPath = UserEnvironment.IsOnUserPath(Settings.CommandFolder);
+        var onPath = UserEnvironment.IsOnUserPath(App.EffectivePathFolder);
         PathStatus.Text = onPath ? "On your user PATH: yes" : "On your user PATH: no" + (Settings.ManagePath ? "" : " (PATH management turned off)");
         var cmds = UserEnvironment.GetCmds();
         CmdsStatus.Text = $"CMDS = {cmds ?? "(not set)"}";
@@ -58,18 +128,48 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        var old = Settings.CommandFolder;
-        if (string.Equals(old.TrimEnd('\\'), newFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        var old = App.EffectivePathFolder;
+        if (string.Equals(Settings.CommandFolder.TrimEnd('\\'), newFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            StatusText.Text = "This workspace is not approved for this PC, so the command folder and PATH were left unchanged.";
+            return;
+        }
         try
         {
-            Directory.CreateDirectory(newFolder);
+            if (Directory.Exists(newFolder) && !CmdManager.Core.Workspaces.DirectoryLink.IsLink(newFolder)
+                && Directory.EnumerateFileSystemEntries(newFolder).Any())
+            {
+                StatusText.Text = $"{newFolder} already contains files. Choose an empty folder so those files are not absorbed into the active workspace.";
+                return;
+            }
+
+            if (Directory.Exists(newFolder) && !CmdManager.Core.Workspaces.DirectoryLink.IsLink(newFolder)
+                && !Directory.EnumerateFileSystemEntries(newFolder).Any())
+                Directory.Delete(newFolder);
+
             Settings.CommandFolder = newFolder;
             Settings.ManagePath = true;
             Settings.Save();
-            UserEnvironment.EnsureOnPath(newFolder, old);
-            UserEnvironment.SetCmds(newFolder);
-            StatusText.Text = $"Command folder moved to {newFolder}. The library is synced into it when you close Settings. The old folder {old} was left in place.";
+            if (App.ActiveWorkspace is { } ws)
+            {
+                var activation = App.Layout.Activate(ws.Id);
+                App.ActiveFilesFolder = activation.FilesFolder;
+                App.EffectivePathFolder = activation.PathFolder;
+                UserEnvironment.EnsureOnPath(activation.PathFolder, old);
+                if (!string.Equals(old, activation.PathFolder, StringComparison.OrdinalIgnoreCase))
+                    UserEnvironment.RemoveFromPath(old);
+                UserEnvironment.SetCmds(activation.PathFolder);
+            }
+            else
+            {
+                Directory.CreateDirectory(newFolder);
+                UserEnvironment.EnsureOnPath(newFolder, old);
+                UserEnvironment.SetCmds(newFolder);
+                App.EffectivePathFolder = newFolder;
+            }
+            StatusText.Text = $"Command folder moved to {newFolder}. PATH and CMDS now point at the active workspace. The old folder {old} was left in place.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -82,8 +182,8 @@ public partial class SettingsWindow : Window
     {
         Settings.ManagePath = true;
         Settings.Save();
-        UserEnvironment.EnsureOnPath(Settings.CommandFolder);
-        UserEnvironment.SetCmds(Settings.CommandFolder);
+        UserEnvironment.EnsureOnPath(App.EffectivePathFolder);
+        UserEnvironment.SetCmds(App.EffectivePathFolder);
         StatusText.Text = "Added. Open a new cmd window to pick up the change.";
         RefreshStatus();
     }
@@ -92,8 +192,8 @@ public partial class SettingsWindow : Window
     {
         Settings.ManagePath = false; // don't re-add on next start
         Settings.Save();
-        UserEnvironment.RemoveFromPath(Settings.CommandFolder);
-        if (string.Equals(UserEnvironment.GetCmds(), Settings.CommandFolder, StringComparison.OrdinalIgnoreCase))
+        UserEnvironment.RemoveFromPath(App.EffectivePathFolder);
+        if (string.Equals(UserEnvironment.GetCmds(), App.EffectivePathFolder, StringComparison.OrdinalIgnoreCase))
             UserEnvironment.SetCmds(null);
         StatusText.Text = "Removed from PATH (and CMDS cleared). It will not be re-added until you press 'Add to PATH'.";
         RefreshStatus();
@@ -192,6 +292,8 @@ public partial class SettingsWindow : Window
         Settings.BackgroundSyncMinutes = int.TryParse(SyncMinutesBox.Text, out var m) && m >= 0 ? Math.Min(m, 1440) : 5;
         Settings.KeepRunWindowOpen = KeepOpenBox.IsChecked == true;
         Settings.Save();
+        App.Approvals.RequireConfirmEverySwitch = ConfirmEverySwitchBox.IsChecked == true;
+        App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
         DialogResult = true;
     }
 }

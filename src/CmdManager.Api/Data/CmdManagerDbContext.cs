@@ -8,6 +8,7 @@ public sealed class CmdManagerDbContext(DbContextOptions<CmdManagerDbContext> op
 {
     public DbSet<User> Users => Set<User>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<Workspace> Workspaces => Set<Workspace>();
     public DbSet<Command> Commands => Set<Command>();
     public DbSet<Asset> Assets => Set<Asset>();
 
@@ -46,13 +47,25 @@ public sealed class CmdManagerDbContext(DbContextOptions<CmdManagerDbContext> op
             e.HasOne(x => x.User).WithMany(u => u.RefreshTokens).HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        b.Entity<Workspace>(e =>
+        {
+            e.ToTable("Workspaces");
+            e.Property(x => x.Name).HasMaxLength(Core.WorkspaceName.MaxLength).IsRequired();
+            e.Property(x => x.NormalizedName).HasMaxLength(Core.WorkspaceName.MaxLength).IsRequired();
+            e.HasIndex(x => new { x.UserId, x.NormalizedName }).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.IsDefault });
+            e.HasOne(x => x.User).WithMany(u => u.Workspaces).HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(x => x.Commands).WithOne(c => c.Workspace).HasForeignKey(c => c.WorkspaceId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(x => x.Assets).WithOne(a => a.Workspace).HasForeignKey(a => a.WorkspaceId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         b.Entity<Command>(e =>
         {
             e.ToTable("Commands");
             ConfigureFile(e);
             e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(16).IsUnicode(false);
             e.Property(x => x.Tags).HasMaxLength(1000);
-            e.HasIndex(x => new { x.UserId, x.Kind });
+            e.HasIndex(x => new { x.WorkspaceId, x.Kind });
         });
 
         b.Entity<Asset>(e =>
@@ -72,7 +85,9 @@ public sealed class CmdManagerDbContext(DbContextOptions<CmdManagerDbContext> op
         e.Property(x => x.Description).HasMaxLength(1000);
         // Optimistic concurrency: UPDATE/DELETE include "WHERE Sha256 = <value read>", so a concurrent change → 409.
         e.Property(x => x.Sha256).HasMaxLength(64).IsUnicode(false).IsFixedLength().IsRequired().IsConcurrencyToken();
-        e.HasIndex(x => new { x.UserId, x.PathKey }).IsUnique();
-        e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        e.HasIndex(x => new { x.WorkspaceId, x.PathKey }).IsUnique();
+        e.HasIndex(x => x.UserId);
+        // Restrict: SQL Server rejects two cascade paths (Users → Commands and Users → Workspaces → Commands).
+        e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
     }
 }

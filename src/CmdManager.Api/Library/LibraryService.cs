@@ -13,10 +13,10 @@ public sealed class LibraryService(CmdManagerDbContext db, IOptions<LibraryOptio
 
     public DateTime Now => time.GetUtcNow().UtcDateTime;
 
-    /// <summary>True when another command or asset of this user already uses <paramref name="key"/>.</summary>
-    public async Task<bool> PathTakenAsync(int userId, string key, int? exceptCommandId = null, int? exceptAssetId = null, CancellationToken ct = default) =>
-        await db.Commands.AnyAsync(c => c.UserId == userId && c.PathKey == key && c.Id != (exceptCommandId ?? 0), ct) ||
-        await db.Assets.AnyAsync(a => a.UserId == userId && a.PathKey == key && a.Id != (exceptAssetId ?? 0), ct);
+    /// <summary>True when another command or asset of this workspace already uses <paramref name="key"/>.</summary>
+    public async Task<bool> PathTakenAsync(int userId, int workspaceId, string key, int? exceptCommandId = null, int? exceptAssetId = null, CancellationToken ct = default) =>
+        await db.Commands.AnyAsync(c => c.UserId == userId && c.WorkspaceId == workspaceId && c.PathKey == key && c.Id != (exceptCommandId ?? 0), ct) ||
+        await db.Assets.AnyAsync(a => a.UserId == userId && a.WorkspaceId == workspaceId && a.PathKey == key && a.Id != (exceptAssetId ?? 0), ct);
 
     public string? CheckSize(long size) =>
         size > MaxFileBytes ? $"File is {size / 1048576.0:0.#} MB; the server limit is {MaxFileBytes / 1048576.0:0.#} MB per file." : null;
@@ -71,7 +71,7 @@ public sealed class LibraryService(CmdManagerDbContext db, IOptions<LibraryOptio
         new(a.Id, a.Name, a.Folder, a.RelativePath, a.Description, a.Size, a.Sha256, a.CreatedUtc, a.UpdatedUtc);
 
     /// <summary>Bulk import (POST {PathBase}/library/import). One SaveChanges per request.</summary>
-    public async Task<ImportResult> ImportAsync(int userId, ImportRequest request, CancellationToken ct)
+    public async Task<ImportResult> ImportAsync(int userId, int workspaceId, ImportRequest request, CancellationToken ct)
     {
         int created = 0, updated = 0, unchanged = 0, skipped = 0;
         var errors = new List<ImportError>();
@@ -85,9 +85,9 @@ public sealed class LibraryService(CmdManagerDbContext db, IOptions<LibraryOptio
         }
 
         // Load the metadata (no content) of everything this user has, keyed by path.
-        var commands = await db.Commands.Where(c => c.UserId == userId)
+        var commands = await db.Commands.Where(c => c.UserId == userId && c.WorkspaceId == workspaceId)
             .Select(c => new { c.Id, c.PathKey, c.Sha256 }).ToDictionaryAsync(c => c.PathKey, ct);
-        var assets = await db.Assets.Where(a => a.UserId == userId)
+        var assets = await db.Assets.Where(a => a.UserId == userId && a.WorkspaceId == workspaceId)
             .Select(a => new { a.Id, a.PathKey, a.Sha256 }).ToDictionaryAsync(a => a.PathKey, ct);
         var seen = new HashSet<string>();
 
@@ -171,7 +171,7 @@ public sealed class LibraryService(CmdManagerDbContext db, IOptions<LibraryOptio
                 }
                 else
                 {
-                    cmd = new Command { UserId = userId, CreatedUtc = now };
+                    cmd = new Command { UserId = userId, WorkspaceId = workspaceId, CreatedUtc = now };
                     cmd.SetPath(path);
                     cmd.Kind = path.Kind;
                     db.Commands.Add(cmd);
@@ -199,7 +199,7 @@ public sealed class LibraryService(CmdManagerDbContext db, IOptions<LibraryOptio
                 }
                 else
                 {
-                    asset = new Asset { UserId = userId, CreatedUtc = now };
+                    asset = new Asset { UserId = userId, WorkspaceId = workspaceId, CreatedUtc = now };
                     asset.SetPath(path);
                     db.Assets.Add(asset);
                     created++;

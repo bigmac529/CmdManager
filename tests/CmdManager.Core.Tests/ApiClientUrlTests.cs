@@ -61,8 +61,13 @@ public class ApiClientUrlTests
         await api.GetAssetContentAsync(1);
         await api.GetManifestAsync();
         await api.ImportAsync(new ImportRequest([]));
+        await api.ListWorkspacesAsync();
+        await api.GetWorkspaceAsync(1);
+        await api.CreateWorkspaceAsync(new WorkspaceUpsertRequest("Work"));
+        await api.RenameWorkspaceAsync(1, new WorkspaceUpsertRequest("Personal"));
+        await api.DeleteWorkspaceAsync(1);
 
-        Assert.Equal(22, recorder.Requests.Count); // one request per call above
+        Assert.Equal(27, recorder.Requests.Count); // one request per call above
         Assert.All(recorder.Requests, u => Assert.StartsWith("https://cmdmanager.socha3.com/api/", u.AbsoluteUri));
         Assert.DoesNotContain(recorder.Requests, u => u.AbsolutePath.Contains("/api/api/"));
         Assert.Contains(recorder.Requests, u => u.AbsoluteUri == "https://cmdmanager.socha3.com/api/auth/login");

@@ -30,6 +30,11 @@ public class SecurityTests(ApiFactory factory) : IClassFixture<ApiFactory>
         { "GET", "library/manifest" },
         { "POST", "library/import" },
         { "GET", "library/export" },
+        { "GET", "workspaces" },
+        { "GET", "workspaces/1" },
+        { "POST", "workspaces" },
+        { "PUT", "workspaces/1" },
+        { "DELETE", "workspaces/1" },
         { "GET", "some/unmapped/route" }
     };
 

@@ -26,6 +26,9 @@ public sealed class ClientSettings
     /// <summary>The command folder (synced from the DB, on the user PATH, CMDS points here).</summary>
     public string CommandFolder { get; set; } = AppPaths.DefaultCommandFolder;
 
+    /// <summary>Last workspace selected in the client. Null means the account default.</summary>
+    public int? ActiveWorkspaceId { get; set; }
+
     /// <summary>Add the command folder to the user PATH and set CMDS (turned off by "Remove from PATH").</summary>
     public bool ManagePath { get; set; } = true;
 

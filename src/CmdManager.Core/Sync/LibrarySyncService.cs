@@ -55,11 +55,12 @@ public sealed record PushResult(
 /// </list>
 /// Text is written byte-exactly (UTF-8, no BOM added) so cmd.exe never sees a stray BOM.
 /// </summary>
-public sealed class LibrarySyncService(CmdManagerApiClient api, string statePath)
+public sealed class LibrarySyncService(CmdManagerApiClient api, string statePath, int? workspaceId = null)
 {
     private const string TempSuffix = ".cmdmanager.tmp";
 
     public string StatePath { get; } = statePath;
+    public int? WorkspaceId { get; } = workspaceId;
 
     // ---------------------------------------------------------------- planning
 
@@ -321,7 +322,8 @@ public sealed class LibrarySyncService(CmdManagerApiClient api, string statePath
 
     // ---------------------------------------------------------------- internals
 
-    private SyncState LoadState(string folder) => SyncState.Load(StatePath, folder, api.ServerUrl.ToString(), api.Session?.User.Id);
+    private SyncState LoadState(string folder) =>
+        SyncState.Load(StatePath, folder, api.ServerUrl.ToString(), api.Session?.User.Id, WorkspaceId ?? api.WorkspaceId);
 
     private void SaveState(SyncState state)
     {

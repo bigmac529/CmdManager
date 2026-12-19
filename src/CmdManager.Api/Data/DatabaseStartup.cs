@@ -1,3 +1,4 @@
+using CmdManager.Api.Library;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -23,19 +24,26 @@ public static class DatabaseStartup
         {
             if (await db.Database.EnsureCreatedAsync())
                 log.LogInformation("Created SQLite database schema (EnsureCreated).");
-            return;
+            else
+                await SqliteWorkspaceUpgrade.ApplyIfNeededAsync(db);
         }
-
-        var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
-        if (pending.Count == 0)
+        else
         {
-            log.LogInformation("Database schema is up to date ({Count} migrations applied).", (await db.Database.GetAppliedMigrationsAsync()).Count());
-            return;
+            var pending = (await db.Database.GetPendingMigrationsAsync()).ToList();
+            if (pending.Count == 0)
+            {
+                log.LogInformation("Database schema is up to date ({Count} migrations applied).", (await db.Database.GetAppliedMigrationsAsync()).Count());
+            }
+            else
+            {
+                log.LogInformation("Applying {Count} pending migration(s)...", pending.Count);
+                await db.Database.MigrateAsync();
+                foreach (var name in pending)
+                    log.LogInformation("Applied migration {Migration}", name);
+            }
         }
 
-        log.LogInformation("Applying {Count} pending migration(s)...", pending.Count);
-        await db.Database.MigrateAsync();
-        foreach (var name in pending)
-            log.LogInformation("Applied migration {Migration}", name);
+        var workspaces = scope.ServiceProvider.GetRequiredService<WorkspaceService>();
+        await workspaces.BackfillAllUsersAsync();
     }
 }

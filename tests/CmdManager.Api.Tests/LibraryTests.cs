@@ -46,7 +46,7 @@ public class LibraryTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task Command_names_are_unique_per_user_case_insensitively()
+    public async Task Command_names_are_unique_per_workspace_case_insensitively()
     {
         var api = await factory.RegisteredClientAsync();
         await api.CreateCommandAsync(new CommandUpsertRequest("Work.cmd", "exit"));
