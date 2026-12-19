@@ -840,6 +840,9 @@ public partial class MainWindow : Window
             return;
 
         var previous = App.ActiveWorkspace;
+        var previousFiles = App.ActiveFilesFolder;
+        var previousPath = App.EffectivePathFolder;
+        var previousBlocked = App.WorkspaceSyncBlocked;
         try
         {
             var pending = Directory.Exists(Folder) ? App.Sync.DetectLocalChanges(Folder) : [];
@@ -868,14 +871,12 @@ public partial class MainWindow : Window
                 if (previous is not null)
                 {
                     App.BindWorkspace(previous.Id);
-                    // BindWorkspace points sync at the scoped folder. Re-activate so an unidentified
-                    // legacy folder that is still on PATH stays the folder used for sync, Run, and the watcher.
-                    var activation = App.Layout.Activate(previous.Id);
-                    App.ActiveFilesFolder = activation.FilesFolder;
-                    App.EffectivePathFolder = activation.PathFolder;
-                    App.WorkspaceSyncBlocked = App.Approvals.NeedsConfirmation(previous.Id) && !App.Approvals.IsApproved(previous.Id);
-                    if (App.Approvals.IsApproved(previous.Id) && !App.Approvals.RequireConfirmEverySwitch)
-                        App.WorkspaceSyncBlocked = false;
+                    // A decline must leave PATH as it was. Restore the folders from before the switch
+                    // so an unidentified legacy folder stays in use and a workspace that was never
+                    // activated is not placed on PATH.
+                    App.ActiveFilesFolder = previousFiles;
+                    App.EffectivePathFolder = previousPath;
+                    App.WorkspaceSyncBlocked = previousBlocked;
                     StartWatcher();
                 }
                 UpdateEnvironmentStatus();
