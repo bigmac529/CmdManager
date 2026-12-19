@@ -868,9 +868,15 @@ public partial class MainWindow : Window
                 if (previous is not null)
                 {
                     App.BindWorkspace(previous.Id);
+                    // BindWorkspace points sync at the scoped folder. Re-activate so an unidentified
+                    // legacy folder that is still on PATH stays the folder used for sync, Run, and the watcher.
+                    var activation = App.Layout.Activate(previous.Id);
+                    App.ActiveFilesFolder = activation.FilesFolder;
+                    App.EffectivePathFolder = activation.PathFolder;
                     App.WorkspaceSyncBlocked = App.Approvals.NeedsConfirmation(previous.Id) && !App.Approvals.IsApproved(previous.Id);
                     if (App.Approvals.IsApproved(previous.Id) && !App.Approvals.RequireConfirmEverySwitch)
                         App.WorkspaceSyncBlocked = false;
+                    StartWatcher();
                 }
                 UpdateEnvironmentStatus();
                 return;
