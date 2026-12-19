@@ -102,4 +102,20 @@ public sealed class WorkspaceLayoutTests : IDisposable
         var json = File.ReadAllText(layout.WorkspaceSyncState(3));
         Assert.Contains("\"WorkspaceId\": 3", json);
     }
+
+    [Fact]
+    public void Nested_legacy_collisions_keep_the_existing_workspace_file()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        Directory.CreateDirectory(Path.Combine(pathFolder, "sub"));
+        File.WriteAllText(Path.Combine(pathFolder, "sub", "a.cmd"), "legacy");
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        layout.EnsureWorkspaceStore(4);
+        Directory.CreateDirectory(Path.Combine(layout.WorkspaceFiles(4), "sub"));
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(4), "sub", "a.cmd"), "workspace");
+
+        Assert.True(layout.MigrateLegacyPathFolder(4));
+        Assert.Equal("workspace", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(4), "sub", "a.cmd")));
+        Assert.Equal("legacy", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(4), "sub", "a.migrated.cmd")));
+    }
 }

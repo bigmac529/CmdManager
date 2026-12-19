@@ -169,6 +169,7 @@ public sealed class WorkspaceService(CmdManagerDbContext db, TimeProvider time)
         var strategy = db.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(async () =>
         {
+            db.ChangeTracker.Clear();
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
             var workspace = await db.Workspaces.SingleOrDefaultAsync(w => w.Id == id && w.UserId == userId, ct);
             if (workspace is null)
@@ -179,6 +180,9 @@ public sealed class WorkspaceService(CmdManagerDbContext db, TimeProvider time)
                 return ("The last workspace cannot be deleted.", StatusCodes.Status409Conflict);
 
             var wasDefault = workspace.IsDefault;
+            // Delete files explicitly: an upgraded SQLite database may not have cascade FKs yet.
+            await db.Commands.Where(c => c.WorkspaceId == id && c.UserId == userId).ExecuteDeleteAsync(ct);
+            await db.Assets.Where(a => a.WorkspaceId == id && a.UserId == userId).ExecuteDeleteAsync(ct);
             db.Workspaces.Remove(workspace);
             await db.SaveChangesAsync(ct);
 

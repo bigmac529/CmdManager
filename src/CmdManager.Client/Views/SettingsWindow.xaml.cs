@@ -112,8 +112,8 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        var old = Settings.CommandFolder;
-        if (string.Equals(old.TrimEnd('\\'), newFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        var old = App.EffectivePathFolder;
+        if (string.Equals(Settings.CommandFolder.TrimEnd('\\'), newFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
             return;
         try
         {
@@ -131,11 +131,18 @@ public partial class SettingsWindow : Window
             Settings.CommandFolder = newFolder;
             Settings.ManagePath = true;
             Settings.Save();
+            if (App.WorkspaceSyncBlocked)
+            {
+                StatusText.Text = "The command folder was saved, but this workspace is not approved for this PC, so PATH was not switched to it.";
+                return;
+            }
             if (App.ActiveWorkspace is { } ws)
             {
                 var activation = App.Layout.Activate(ws.Id);
                 App.EffectivePathFolder = activation.PathFolder;
                 UserEnvironment.EnsureOnPath(activation.PathFolder, old);
+                if (!string.Equals(old, activation.PathFolder, StringComparison.OrdinalIgnoreCase))
+                    UserEnvironment.RemoveFromPath(old);
                 UserEnvironment.SetCmds(activation.PathFolder);
             }
             else

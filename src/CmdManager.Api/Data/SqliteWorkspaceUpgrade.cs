@@ -5,6 +5,7 @@ namespace CmdManager.Api.Data;
 /// <summary>
 /// SQLite local-dev databases are created with EnsureCreated, which does not alter an existing file.
 /// This upgrades a pre-workspace SQLite schema in place and attaches existing files to a Default workspace.
+/// Every step is idempotent so a crash mid-upgrade is finished on the next startup.
 /// </summary>
 public static class SqliteWorkspaceUpgrade
 {
@@ -17,8 +18,6 @@ public static class SqliteWorkspaceUpgrade
         try
         {
             if (!await TableExistsAsync(db, "Users", ct))
-                return;
-            if (await TableExistsAsync(db, "Workspaces", ct) && await ColumnExistsAsync(db, "Commands", "WorkspaceId", ct))
                 return;
 
             await db.Database.ExecuteSqlRawAsync("""
@@ -34,9 +33,9 @@ public static class SqliteWorkspaceUpgrade
                 );
                 """, ct);
 
-            if (!await ColumnExistsAsync(db, "Commands", "WorkspaceId", ct))
+            if (await TableExistsAsync(db, "Commands", ct) && !await ColumnExistsAsync(db, "Commands", "WorkspaceId", ct))
                 await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "Commands" ADD COLUMN "WorkspaceId" INTEGER NULL;""", ct);
-            if (!await ColumnExistsAsync(db, "Assets", "WorkspaceId", ct))
+            if (await TableExistsAsync(db, "Assets", ct) && !await ColumnExistsAsync(db, "Assets", "WorkspaceId", ct))
                 await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "Assets" ADD COLUMN "WorkspaceId" INTEGER NULL;""", ct);
 
             await db.Database.ExecuteSqlRawAsync("""
@@ -45,24 +44,49 @@ public static class SqliteWorkspaceUpgrade
                 FROM "Users" AS u
                 WHERE NOT EXISTS (SELECT 1 FROM "Workspaces" AS w WHERE w."UserId" = u."Id");
                 """, ct);
-            await db.Database.ExecuteSqlRawAsync("""
-                UPDATE "Commands"
-                SET "WorkspaceId" = (
-                    SELECT w."Id" FROM "Workspaces" AS w
-                    WHERE w."UserId" = "Commands"."UserId"
-                    ORDER BY w."IsDefault" DESC, w."Id"
-                    LIMIT 1)
-                WHERE "WorkspaceId" IS NULL;
-                """, ct);
-            await db.Database.ExecuteSqlRawAsync("""
-                UPDATE "Assets"
-                SET "WorkspaceId" = (
-                    SELECT w."Id" FROM "Workspaces" AS w
-                    WHERE w."UserId" = "Assets"."UserId"
-                    ORDER BY w."IsDefault" DESC, w."Id"
-                    LIMIT 1)
-                WHERE "WorkspaceId" IS NULL;
-                """, ct);
+
+            if (await ColumnExistsAsync(db, "Commands", "WorkspaceId", ct))
+            {
+                await db.Database.ExecuteSqlRawAsync("""
+                    UPDATE "Commands"
+                    SET "WorkspaceId" = (
+                        SELECT w."Id" FROM "Workspaces" AS w
+                        WHERE w."UserId" = "Commands"."UserId"
+                        ORDER BY w."IsDefault" DESC, w."Id"
+                        LIMIT 1)
+                    WHERE "WorkspaceId" IS NULL;
+                    """, ct);
+            }
+
+            if (await ColumnExistsAsync(db, "Assets", "WorkspaceId", ct))
+            {
+                await db.Database.ExecuteSqlRawAsync("""
+                    UPDATE "Assets"
+                    SET "WorkspaceId" = (
+                        SELECT w."Id" FROM "Workspaces" AS w
+                        WHERE w."UserId" = "Assets"."UserId"
+                        ORDER BY w."IsDefault" DESC, w."Id"
+                        LIMIT 1)
+                    WHERE "WorkspaceId" IS NULL;
+                    """, ct);
+            }
+
+            await db.Database.ExecuteSqlRawAsync("""DROP INDEX IF EXISTS "IX_Commands_UserId_PathKey";""", ct);
+            await db.Database.ExecuteSqlRawAsync("""DROP INDEX IF EXISTS "IX_Assets_UserId_PathKey";""", ct);
+            await db.Database.ExecuteSqlRawAsync("""DROP INDEX IF EXISTS "IX_Commands_UserId_Kind";""", ct);
+            await db.Database.ExecuteSqlRawAsync("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Workspaces_UserId_NormalizedName" ON "Workspaces" ("UserId", "NormalizedName");""", ct);
+            await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS "IX_Workspaces_UserId_IsDefault" ON "Workspaces" ("UserId", "IsDefault");""", ct);
+            if (await ColumnExistsAsync(db, "Commands", "WorkspaceId", ct))
+            {
+                await db.Database.ExecuteSqlRawAsync("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Commands_WorkspaceId_PathKey" ON "Commands" ("WorkspaceId", "PathKey");""", ct);
+                await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS "IX_Commands_WorkspaceId_Kind" ON "Commands" ("WorkspaceId", "Kind");""", ct);
+                await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS "IX_Commands_UserId" ON "Commands" ("UserId");""", ct);
+            }
+            if (await ColumnExistsAsync(db, "Assets", "WorkspaceId", ct))
+            {
+                await db.Database.ExecuteSqlRawAsync("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_Assets_WorkspaceId_PathKey" ON "Assets" ("WorkspaceId", "PathKey");""", ct);
+                await db.Database.ExecuteSqlRawAsync("""CREATE INDEX IF NOT EXISTS "IX_Assets_UserId" ON "Assets" ("UserId");""", ct);
+            }
         }
         finally
         {
@@ -83,6 +107,8 @@ public static class SqliteWorkspaceUpgrade
 
     private static async Task<bool> ColumnExistsAsync(CmdManagerDbContext db, string table, string column, CancellationToken ct)
     {
+        if (!await TableExistsAsync(db, table, ct))
+            return false;
         await using var cmd = db.Database.GetDbConnection().CreateCommand();
         cmd.CommandText = $"PRAGMA table_info(\"{table}\")";
         await using var reader = await cmd.ExecuteReaderAsync(ct);

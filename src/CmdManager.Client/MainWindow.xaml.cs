@@ -653,13 +653,18 @@ public partial class MainWindow : Window
         var layout = App.Layout;
         if (!layout.PathFolderHasLegacyFiles())
             return;
-        var ownerId = Settings.ActiveWorkspaceId
-                      ?? (WorkspaceBox.Items.OfType<WorkspaceDto>().FirstOrDefault(w => w.IsDefault)?.Id)
+        var loaded = WorkspaceBox.Items.OfType<WorkspaceDto>().ToList();
+        var ownerId = loaded.FirstOrDefault(w => w.Id == Settings.ActiveWorkspaceId)?.Id
+                      ?? loaded.FirstOrDefault(w => w.IsDefault)?.Id
                       ?? App.ActiveWorkspace?.Id;
         if (ownerId is not int id)
             return;
         layout.MigrateLegacyPathFolder(id);
         layout.MigrateLegacySyncState(id, AppPaths.SyncStateFile);
+        // Recreate the PATH junction so commands already on this PC stay runnable even if the user
+        // declines downloading this workspace from the server.
+        var activation = layout.Activate(id);
+        App.EffectivePathFolder = activation.PathFolder;
     }
 
     private async Task LoadWorkspacesAsync(bool selectActive)

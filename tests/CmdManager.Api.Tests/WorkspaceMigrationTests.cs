@@ -183,6 +183,35 @@ public class WorkspaceMigrationTests
             Assert.Equal(1, await db.Workspaces.CountAsync());
             Assert.Equal("Default", (await db.Workspaces.SingleAsync()).Name);
             Assert.Equal(1, (await db.Commands.SingleAsync()).WorkspaceId);
+
+            db.Workspaces.Add(new Workspace
+            {
+                UserId = 1,
+                Name = "Work",
+                NormalizedName = "WORK",
+                IsDefault = false,
+                CreatedUtc = DateTime.UtcNow,
+                UpdatedUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            var workId = (await db.Workspaces.SingleAsync(w => w.Name == "Work")).Id;
+            db.Commands.Add(new Command
+            {
+                UserId = 1,
+                WorkspaceId = workId,
+                Name = "g.cmd",
+                Folder = "",
+                RelativePath = "g.cmd",
+                PathKey = "G.CMD",
+                Kind = CmdManager.Core.CommandKind.Cmd,
+                TextContent = "echo work",
+                Size = 9,
+                Sha256 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                CreatedUtc = DateTime.UtcNow,
+                UpdatedUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+            Assert.Equal(2, await db.Commands.CountAsync());
         }
         finally
         {

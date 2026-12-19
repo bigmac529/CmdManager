@@ -153,10 +153,12 @@ public sealed class WorkspaceLayout
             var target = Path.Combine(dest, Path.GetFileName(entry));
             if (Directory.Exists(entry))
                 MergeDirectory(entry, target);
+            else if (File.Exists(target))
+            {
+                File.Move(entry, UniqueSibling(target, ".migrated"));
+            }
             else
             {
-                if (File.Exists(target))
-                    File.Delete(target);
                 File.Move(entry, target);
             }
         }
