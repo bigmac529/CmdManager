@@ -856,6 +856,7 @@ public partial class MainWindow : Window
         var previousPath = App.EffectivePathFolder;
         var previousBlocked = App.WorkspaceSyncBlocked;
         _switchingWorkspace = true;
+        var switched = false;
         try
         {
             var pending = Directory.Exists(Folder) ? App.Sync.DetectLocalChanges(Folder) : [];
@@ -895,7 +896,7 @@ public partial class MainWindow : Window
 
             StartWatcher();
             await RefreshListAsync();
-            await PullAsync(background: false);
+            switched = true;
         }
         catch (Exception ex) when (IsExpected(ex))
         {
@@ -905,6 +906,9 @@ public partial class MainWindow : Window
         {
             _switchingWorkspace = false;
         }
+        // Pull after the switch flag is cleared. PullAsync returns immediately while a switch is in progress.
+        if (switched)
+            await PullAsync(background: false);
     }
 
     private async void ManageWorkspaces_Click(object sender, RoutedEventArgs e)

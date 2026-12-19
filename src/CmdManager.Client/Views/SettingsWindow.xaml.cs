@@ -71,11 +71,25 @@ public partial class SettingsWindow : Window
             return;
         App.Approvals.Approve(row.Id);
         App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
-        // Stay blocked until the main window activates the workspace and retargets PATH.
-        // Clearing the flag here would let a later pull write files without that activation.
-        if (App.ActiveWorkspace?.Id == row.Id)
-            App.WorkspaceSyncBlocked = true;
-        StatusText.Text = "Workspace approved for this PC. Close Settings to download it and update PATH.";
+        var active = App.ActiveWorkspace?.Id == row.Id;
+        if (!active)
+        {
+            StatusText.Text = "Workspace approved for this PC. It will download when you switch to it.";
+        }
+        else if (!App.WorkspaceSyncBlocked)
+        {
+            // Already active and syncing. Approving again must not block the current workspace.
+            StatusText.Text = "Workspace approved for this PC.";
+        }
+        else if (App.Approvals.RequireConfirmEverySwitch)
+        {
+            StatusText.Text = "Workspace approved for this PC. Use Sync now to confirm the download.";
+        }
+        else
+        {
+            // Stay blocked until the main window activates the workspace and retargets PATH.
+            StatusText.Text = "Workspace approved for this PC. Close Settings to download it and update PATH.";
+        }
         await LoadApprovalsAsync();
     }
 
