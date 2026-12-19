@@ -115,6 +115,11 @@ public partial class SettingsWindow : Window
         var old = App.EffectivePathFolder;
         if (string.Equals(Settings.CommandFolder.TrimEnd('\\'), newFolder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            StatusText.Text = "This workspace is not approved for this PC, so the command folder and PATH were left unchanged.";
+            return;
+        }
         try
         {
             if (Directory.Exists(newFolder) && !CmdManager.Core.Workspaces.DirectoryLink.IsLink(newFolder)
@@ -131,11 +136,6 @@ public partial class SettingsWindow : Window
             Settings.CommandFolder = newFolder;
             Settings.ManagePath = true;
             Settings.Save();
-            if (App.WorkspaceSyncBlocked)
-            {
-                StatusText.Text = "The command folder was saved, but this workspace is not approved for this PC, so PATH was not switched to it.";
-                return;
-            }
             if (App.ActiveWorkspace is { } ws)
             {
                 var activation = App.Layout.Activate(ws.Id);
