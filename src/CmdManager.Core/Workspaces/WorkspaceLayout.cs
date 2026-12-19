@@ -49,8 +49,8 @@ public sealed class WorkspaceLayout
         if (_userId is int id && _serverUrl.Length > 0)
         {
             MigratePreviousScopeKeys(serverUrl, id);
-            MigrateLegacyStores(_serverUrl, id);
-            RepairDanglingPathLink();
+            var migrated = MigrateLegacyStores(_serverUrl, id);
+            RepairDanglingPathLink(migrated);
         }
     }
 
@@ -158,6 +158,11 @@ public sealed class WorkspaceLayout
     /// </summary>
     public WorkspaceActivation Activate(int workspaceId)
     {
+        // An unidentified legacy folder already on PATH stays there. Copying it into this scope could
+        // take another account's files, and retargeting to an empty scoped folder would hide local commands.
+        if (PathPointsAtUnidentifiedLegacyStore())
+            return new WorkspaceActivation(workspaceId, PathFolder, DirectoryLink.GetTarget(PathFolder) ?? PathFolder, UsedJunction: true);
+
         EnsureWorkspaceStore(workspaceId);
         var files = WorkspaceFiles(workspaceId);
 
@@ -203,10 +208,11 @@ public sealed class WorkspaceLayout
     /// belongs to that server and user. Folders with no identity, unreadable state, or another owner stay put
     /// and are not activated.
     /// </summary>
-    private void MigrateLegacyStores(string serverUrl, int userId)
+    private HashSet<int> MigrateLegacyStores(string serverUrl, int userId)
     {
+        var migrated = new HashSet<int>();
         if (!Directory.Exists(WorkspacesRoot))
-            return;
+            return migrated;
 
         foreach (var dir in Directory.EnumerateDirectories(WorkspacesRoot).ToList())
         {
@@ -218,9 +224,7 @@ public sealed class WorkspaceLayout
             var matches = identity.ServerUrl is not null && identity.UserId is not null
                 && string.Equals(CanonicalServer(identity.ServerUrl), serverUrl, StringComparison.OrdinalIgnoreCase)
                 && identity.UserId == userId;
-            var unidentified = identity.ServerUrl is null && identity.UserId is null;
-            var activeUnidentified = unidentified && PathPointsAt(Path.Combine(dir, "files"));
-            if (!matches && !activeUnidentified)
+            if (!matches)
                 continue;
 
             var dest = Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
@@ -253,7 +257,11 @@ public sealed class WorkspaceLayout
             {
                 // The files already moved. RepairDanglingPathLink retries the retarget on the next bind.
             }
+
+            migrated.Add(workspaceId);
         }
+
+        return migrated;
     }
 
     /// <summary>
@@ -264,13 +272,21 @@ public sealed class WorkspaceLayout
         if (!Directory.Exists(WorkspacesRoot))
             return;
 
-        var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            PreviousScopeKeyFor(rawServerUrl, userId),
-            PreviousScopeKeyFor(_serverUrl, userId),
-            PreviousScopeKeyFor(CmdManagerApiClient.UpgradeServerUrl(rawServerUrl), userId)
-        };
+        var previous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in PreviousServerUrlVariants(rawServerUrl).Concat(PreviousServerUrlVariants(_serverUrl)))
+            previous.Add(PreviousScopeKeyFor(candidate, userId));
         previous.Remove(ScopeKey);
+
+        // A rewritten settings URL no longer contains the explicit default port that keyed the old folder.
+        // Move any other folder for this user whose sync state belongs to the current server.
+        foreach (var dir in Directory.EnumerateDirectories(WorkspacesRoot))
+        {
+            var name = Path.GetFileName(dir);
+            if (!name.StartsWith($"u{userId}-", StringComparison.OrdinalIgnoreCase) || string.Equals(name, ScopeKey, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (ScopeFolderBelongsToCurrentServer(dir, userId))
+                previous.Add(name);
+        }
 
         foreach (var oldKey in previous)
         {
@@ -316,22 +332,22 @@ public sealed class WorkspaceLayout
     /// <summary>
     /// If PATH still points at a workspace folder that was moved away, retarget it to the current scope.
     /// </summary>
-    private void RepairDanglingPathLink()
+    private void RepairDanglingPathLink(HashSet<int> migratedThisBind)
     {
         if (!DirectoryLink.IsLink(PathFolder))
             return;
         var target = DirectoryLink.GetTarget(PathFolder);
         if (target is null || Directory.Exists(target))
             return;
+        if (!TryGetWorkspaceIdFromFilesPath(target, out var workspaceId, out var scopeFolder))
+            return;
 
-        var files = Directory.GetParent(target);
-        if (files is null || !int.TryParse(files.Name, out var workspaceId))
-        {
-            // target is .../{id}/files, so the missing folder's parent is the workspace id.
-            var workspace = files?.Parent;
-            if (workspace is null || !int.TryParse(workspace.Name, out workspaceId))
-                return;
-        }
+        var owned = scopeFolder is null
+            ? migratedThisBind.Contains(workspaceId)
+            : string.Equals(scopeFolder, ScopeKey, StringComparison.OrdinalIgnoreCase)
+              || PreviousScopeKeyOwnedByCurrentUser(scopeFolder);
+        if (!owned)
+            return;
 
         var replacement = WorkspaceFiles(workspaceId);
         if (!Directory.Exists(replacement))
@@ -342,6 +358,71 @@ public sealed class WorkspaceLayout
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    private bool PathPointsAtUnidentifiedLegacyStore()
+    {
+        if (ScopeKey.Length == 0 || !DirectoryLink.IsLink(PathFolder) || !Directory.Exists(WorkspacesRoot))
+            return false;
+        var target = DirectoryLink.GetTarget(PathFolder);
+        if (target is null || !TryGetWorkspaceIdFromFilesPath(target, out var workspaceId, out var scopeFolder) || scopeFolder is not null)
+            return false;
+        var legacy = Path.Combine(WorkspacesRoot, workspaceId.ToString());
+        if (!Directory.Exists(legacy))
+            return false;
+        var identity = ReadStoreIdentity(Path.Combine(legacy, "sync-state.json"));
+        return identity.ServerUrl is null && identity.UserId is null;
+    }
+
+    private bool TryGetWorkspaceIdFromFilesPath(string target, out int workspaceId, out string? scopeFolder)
+    {
+        workspaceId = 0;
+        scopeFolder = null;
+        var files = new DirectoryInfo(target.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (!string.Equals(files.Name, "files", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var workspace = files.Parent;
+        if (workspace is null || !int.TryParse(workspace.Name, out workspaceId))
+            return false;
+        var parent = workspace.Parent;
+        if (parent is null)
+            return false;
+        if (!string.Equals(NormalizePath(parent.FullName), NormalizePath(WorkspacesRoot), StringComparison.OrdinalIgnoreCase))
+            scopeFolder = parent.Name;
+        return true;
+    }
+
+    private bool PreviousScopeKeyOwnedByCurrentUser(string scopeFolder) =>
+        _userId is int userId && scopeFolder.StartsWith($"u{userId}-", StringComparison.OrdinalIgnoreCase);
+
+    private bool ScopeFolderBelongsToCurrentServer(string scopeRoot, int userId)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(scopeRoot))
+        {
+            var identity = ReadStoreIdentity(Path.Combine(dir, "sync-state.json"));
+            if (identity.UserId == userId
+                && identity.ServerUrl is not null
+                && _serverUrl is not null
+                && string.Equals(CanonicalServer(identity.ServerUrl), _serverUrl, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<string> PreviousServerUrlVariants(string? serverUrl)
+    {
+        if (string.IsNullOrWhiteSpace(serverUrl))
+            yield break;
+        yield return serverUrl;
+        var upgraded = CmdManagerApiClient.UpgradeServerUrl(serverUrl);
+        yield return upgraded;
+        if (!Uri.TryCreate(upgraded.Trim(), UriKind.Absolute, out var uri))
+            yield break;
+        if (uri.IsDefaultPort)
+        {
+            var port = uri.Scheme == Uri.UriSchemeHttps ? 443 : 80;
+            yield return $"{uri.Scheme}://{uri.Host}:{port}{uri.AbsolutePath}";
         }
     }
 

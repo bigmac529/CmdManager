@@ -251,7 +251,7 @@ public sealed class WorkspaceLayoutTests : IDisposable
         File.WriteAllText(Path.Combine(oldFiles, "kept.cmd"), "echo kept");
 
         var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
-        layout.BindScope(saved, 4);
+        layout.BindScope("https://server-a.example/api/", 4);
 
         Assert.NotEqual(oldKey, layout.ScopeKey);
         Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
@@ -267,10 +267,11 @@ public sealed class WorkspaceLayoutTests : IDisposable
         layout.EnsureWorkspaceStore(1);
         File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd"), "echo kept");
 
-        var missing = Path.Combine(_root, "workspaces", "1", "files");
-        Directory.CreateDirectory(missing);
-        DirectoryLink.Create(pathFolder, missing);
-        Directory.Delete(Path.Combine(_root, "workspaces", "1"), recursive: true);
+        var scopedFiles = layout.WorkspaceFiles(1);
+        DirectoryLink.Create(pathFolder, scopedFiles);
+        Directory.Delete(scopedFiles, recursive: true);
+        layout.EnsureWorkspaceStore(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd"), "echo kept");
 
         layout.BindScope("https://server-a.example/api/", 4);
 
@@ -290,8 +291,30 @@ public sealed class WorkspaceLayoutTests : IDisposable
         var layout = new WorkspaceLayout(_root, pathFolder);
         layout.BindScope("https://server-a.example/api/", 4);
 
-        Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
+        Assert.True(File.Exists(Path.Combine(legacyFiles, "kept.cmd")));
+        Assert.False(File.Exists(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
         Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
-        Assert.False(Directory.Exists(Path.Combine(_root, "workspaces", "1")));
+        var activation = layout.Activate(1);
+        Assert.Equal(Path.GetFullPath(legacyFiles), activation.FilesFolder);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+    }
+
+    [Fact]
+    public void Dangling_link_from_another_scope_does_not_expose_this_accounts_files()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        layout.BindScope("https://server-b.example/api/", 9);
+        layout.EnsureWorkspaceStore(1);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(1), "b.cmd"), "echo b");
+
+        var missing = Path.Combine(_root, "workspaces", "u4-deadbeefdeadbeef", "1", "files");
+        Directory.CreateDirectory(missing);
+        DirectoryLink.Create(pathFolder, missing);
+        Directory.Delete(Path.Combine(_root, "workspaces", "u4-deadbeefdeadbeef"), recursive: true);
+
+        layout.BindScope("https://server-b.example/api/", 9);
+
+        Assert.False(File.Exists(Path.Combine(pathFolder, "b.cmd")));
     }
 }
