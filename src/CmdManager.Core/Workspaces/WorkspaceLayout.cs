@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CmdManager.Core.Http;
 using CmdManager.Core.Sync;
 
 namespace CmdManager.Core.Workspaces;
@@ -42,7 +43,7 @@ public sealed class WorkspaceLayout
     /// </summary>
     public void BindScope(string? serverUrl, int? userId)
     {
-        _serverUrl = PcWorkspaceApprovals.NormalizeServer(serverUrl);
+        _serverUrl = CanonicalServer(serverUrl);
         _userId = userId;
         ScopeKey = ScopeKeyFor(_serverUrl, userId);
         if (_userId is int id && _serverUrl.Length > 0)
@@ -51,7 +52,7 @@ public sealed class WorkspaceLayout
 
     public static string ScopeKeyFor(string? serverUrl, int? userId)
     {
-        var server = PcWorkspaceApprovals.NormalizeServer(serverUrl);
+        var server = CanonicalServer(serverUrl);
         if (server.Length == 0 || userId is null)
             return "_unbound";
         var material = server.ToLowerInvariant() + "\n" + userId.Value;
@@ -184,18 +185,13 @@ public sealed class WorkspaceLayout
 
     /// <summary>
     /// Moves pre-scope <c>workspaces\{id}</c> folders into the bound server/user scope when their sync state
-    /// belongs to that server and user, or when they have no identity and this scope is the recorded legacy owner.
-    /// Folders that belong to another server or user are left in place and are not activated.
+    /// belongs to that server and user. Folders with no identity, unreadable state, or another owner stay put
+    /// and are not activated.
     /// </summary>
     private void MigrateLegacyStores(string serverUrl, int userId)
     {
         if (!Directory.Exists(WorkspacesRoot))
             return;
-
-        var ownerPath = Path.Combine(WorkspacesRoot, "legacy-owner.json");
-        var owner = ReadLegacyOwner(ownerPath);
-        var claimUnidentified = owner is null
-            || (string.Equals(owner.Value.ServerUrl, serverUrl, StringComparison.OrdinalIgnoreCase) && owner.Value.UserId == userId);
 
         foreach (var dir in Directory.EnumerateDirectories(WorkspacesRoot).ToList())
         {
@@ -203,34 +199,84 @@ public sealed class WorkspaceLayout
             if (!int.TryParse(name, out var workspaceId))
                 continue;
 
-            var statePath = Path.Combine(dir, "sync-state.json");
-            var identity = ReadStoreIdentity(statePath);
+            var identity = ReadStoreIdentity(Path.Combine(dir, "sync-state.json"));
             var matches = identity.ServerUrl is not null && identity.UserId is not null
-                && string.Equals(PcWorkspaceApprovals.NormalizeServer(identity.ServerUrl), serverUrl, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(CanonicalServer(identity.ServerUrl), serverUrl, StringComparison.OrdinalIgnoreCase)
                 && identity.UserId == userId;
-            var unidentified = identity.ServerUrl is null && identity.UserId is null;
-            if (!matches && !(unidentified && claimUnidentified))
+            if (!matches)
                 continue;
 
             var dest = Path.Combine(WorkspacesRoot, ScopeKey, workspaceId.ToString());
-            if (Directory.Exists(dest))
-                continue;
-
+            var oldFiles = Path.Combine(dir, "files");
+            var newFiles = Path.Combine(dest, "files");
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                Directory.Move(dir, dest);
-                RebindMovedSyncState(Path.Combine(dest, "sync-state.json"), Path.Combine(dest, "files"));
-                if (unidentified && owner is null)
+                if (Directory.Exists(dest))
+                    MergeLegacyStore(dir, dest);
+                else
                 {
-                    WriteLegacyOwner(ownerPath, serverUrl, userId);
-                    owner = (serverUrl, userId);
-                    claimUnidentified = true;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    Directory.Move(dir, dest);
                 }
+
+                RebindMovedSyncState(Path.Combine(dest, "sync-state.json"), newFiles);
+                RetargetPathIfMoved(oldFiles, newFiles);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // Leave the legacy folder in place so the next bind can retry. Do not create the scoped
+                // destination here; an empty destination would hide the files that failed to move.
             }
+        }
+    }
+
+    private static void MergeLegacyStore(string source, string dest)
+    {
+        Directory.CreateDirectory(dest);
+        var sourceFiles = Path.Combine(source, "files");
+        var destFiles = Path.Combine(dest, "files");
+        if (Directory.Exists(sourceFiles))
+        {
+            Directory.CreateDirectory(destFiles);
+            MergeDirectory(sourceFiles, destFiles);
+        }
+
+        var sourceState = Path.Combine(source, "sync-state.json");
+        var destState = Path.Combine(dest, "sync-state.json");
+        if (File.Exists(sourceState) && !File.Exists(destState))
+            File.Move(sourceState, destState);
+        else if (File.Exists(sourceState))
+            File.Delete(sourceState);
+
+        if (Directory.Exists(source) && !Directory.EnumerateFileSystemEntries(source).Any())
+            Directory.Delete(source);
+    }
+
+    private void RetargetPathIfMoved(string oldFiles, string newFiles)
+    {
+        if (!DirectoryLink.IsLink(PathFolder))
+            return;
+        var target = DirectoryLink.GetTarget(PathFolder);
+        if (target is null)
+            return;
+        if (!string.Equals(NormalizePath(target), NormalizePath(oldFiles), StringComparison.OrdinalIgnoreCase))
+            return;
+        DirectoryLink.TryRetarget(PathFolder, newFiles);
+    }
+
+    private static string NormalizePath(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    internal static string CanonicalServer(string? serverUrl)
+    {
+        var upgraded = CmdManagerApiClient.UpgradeServerUrl(serverUrl);
+        try
+        {
+            return CmdManagerApiClient.NormalizeServerUrl(upgraded).AbsoluteUri.TrimEnd('/');
+        }
+        catch (ArgumentException)
+        {
+            return PcWorkspaceApprovals.NormalizeServer(upgraded);
         }
     }
 
@@ -264,35 +310,6 @@ public sealed class WorkspaceLayout
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
         }
-    }
-
-    private static (string ServerUrl, int UserId)? ReadLegacyOwner(string path)
-    {
-        if (!File.Exists(path))
-            return null;
-        try
-        {
-            var owner = JsonSerializer.Deserialize<LegacyOwner>(File.ReadAllText(path));
-            if (owner is null || string.IsNullOrWhiteSpace(owner.ServerUrl))
-                return null;
-            return (PcWorkspaceApprovals.NormalizeServer(owner.ServerUrl), owner.UserId);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static void WriteLegacyOwner(string path, string serverUrl, int userId)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(new LegacyOwner { ServerUrl = serverUrl, UserId = userId }));
-    }
-
-    private sealed class LegacyOwner
-    {
-        public string ServerUrl { get; set; } = "";
-        public int UserId { get; set; }
     }
 
     private static void MergeDirectory(string source, string dest)

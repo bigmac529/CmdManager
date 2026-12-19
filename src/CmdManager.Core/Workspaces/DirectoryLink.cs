@@ -12,10 +12,12 @@ public static class DirectoryLink
     {
         try
         {
+            var info = new DirectoryInfo(path);
+            if (info.LinkTarget is not null)
+                return true;
             if (!Directory.Exists(path) && !File.Exists(path))
                 return false;
-            var info = new DirectoryInfo(path);
-            return info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint);
+            return info.Attributes.HasFlag(FileAttributes.ReparsePoint);
         }
         catch (IOException)
         {
@@ -51,7 +53,7 @@ public static class DirectoryLink
     {
         targetPath = Path.GetFullPath(targetPath);
         Directory.CreateDirectory(targetPath);
-        if (Directory.Exists(linkPath) || File.Exists(linkPath))
+        if (Directory.Exists(linkPath) || File.Exists(linkPath) || IsLink(linkPath))
             throw new IOException($"Cannot create a directory link at '{linkPath}': the path already exists.");
 
         if (OperatingSystem.IsWindows())
@@ -63,11 +65,19 @@ public static class DirectoryLink
     /// <summary>Removes a junction/symlink without deleting the target folder. No-op when the path is missing.</summary>
     public static void DeleteLink(string linkPath)
     {
-        if (!Directory.Exists(linkPath) && !File.Exists(linkPath))
+        if (!Directory.Exists(linkPath) && !File.Exists(linkPath) && !IsLink(linkPath))
             return;
         if (!IsLink(linkPath))
             throw new IOException($"'{linkPath}' is a real directory, not a link.");
-        Directory.Delete(linkPath);
+        try
+        {
+            Directory.Delete(linkPath);
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or IOException)
+        {
+            // A dangling symlink is not a directory, so Directory.Delete cannot remove it.
+            File.Delete(linkPath);
+        }
     }
 
     /// <summary>Retargets an existing link, or creates one. A real directory at <paramref name="linkPath"/> is left untouched and this returns false.</summary>
@@ -76,7 +86,7 @@ public static class DirectoryLink
         targetPath = Path.GetFullPath(targetPath);
         Directory.CreateDirectory(targetPath);
 
-        if (Directory.Exists(linkPath) || File.Exists(linkPath))
+        if (Directory.Exists(linkPath) || File.Exists(linkPath) || IsLink(linkPath))
         {
             if (!IsLink(linkPath))
                 return false;

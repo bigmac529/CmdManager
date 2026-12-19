@@ -162,4 +162,82 @@ public sealed class WorkspaceLayoutTests : IDisposable
         Assert.True(File.Exists(Path.Combine(other, "files", "other.cmd")));
         Assert.False(File.Exists(Path.Combine(layout.WorkspaceFiles(2), "other.cmd")));
     }
+
+    [Fact]
+    public void Unidentified_store_is_not_claimed_by_the_first_login()
+    {
+        var legacy = Path.Combine(_root, "workspaces", "1");
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "unknown.cmd"), "echo unknown");
+
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.BindScope("https://server-a.example/api/", 1);
+
+        Assert.True(File.Exists(Path.Combine(legacy, "files", "unknown.cmd")));
+        Assert.False(File.Exists(Path.Combine(layout.WorkspaceFiles(1), "unknown.cmd")));
+    }
+
+    [Fact]
+    public void Old_site_root_server_url_still_migrates_into_the_api_scope()
+    {
+        var legacy = Path.Combine(_root, "workspaces", "1");
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "kept.cmd"), "echo kept");
+        File.WriteAllText(Path.Combine(legacy, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://cmdmanager.socha3.com","UserId":4,"WorkspaceId":1,"Files":{}}""");
+
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.BindScope("https://cmdmanager.socha3.com/api/", 4);
+
+        Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
+        Assert.False(Directory.Exists(legacy));
+    }
+
+    [Fact]
+    public void Migrating_the_active_store_retargets_the_path_junction()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        var legacyFiles = Path.Combine(_root, "workspaces", "1", "files");
+        Directory.CreateDirectory(legacyFiles);
+        File.WriteAllText(Path.Combine(legacyFiles, "kept.cmd"), "echo kept");
+        File.WriteAllText(Path.Combine(_root, "workspaces", "1", "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-a.example/api/","UserId":4,"WorkspaceId":1,"Files":{}}""");
+
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        Assert.True(layout.Activate(1).UsedJunction);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+
+        layout.BindScope("https://server-a.example/api/", 4);
+
+        Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+        Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
+        Assert.False(Directory.Exists(Path.Combine(_root, "workspaces", "1")));
+    }
+
+    [Fact]
+    public void Leftover_legacy_store_is_merged_when_the_scoped_folder_already_exists()
+    {
+        var legacy = Path.Combine(_root, "workspaces", "1");
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "kept.cmd"), "echo kept");
+        File.WriteAllText(Path.Combine(legacy, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-a.example/api/","UserId":4,"WorkspaceId":1,"Files":{}}""");
+
+        var layout = new WorkspaceLayout(_root, Path.Combine(_root, "cmds"));
+        layout.BindScope("https://server-a.example/api/", 4);
+        var scoped = layout.WorkspaceRoot(1);
+        Assert.False(Directory.Exists(legacy));
+
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "retry.cmd"), "echo retry");
+        File.WriteAllText(Path.Combine(legacy, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-a.example/api/","UserId":4,"WorkspaceId":1,"Files":{}}""");
+        Directory.CreateDirectory(scoped);
+
+        layout.BindScope("https://server-a.example/api/", 4);
+
+        Assert.Equal("echo kept", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "kept.cmd")));
+        Assert.Equal("echo retry", File.ReadAllText(Path.Combine(layout.WorkspaceFiles(1), "retry.cmd")));
+        Assert.False(Directory.Exists(legacy));
+    }
 }
