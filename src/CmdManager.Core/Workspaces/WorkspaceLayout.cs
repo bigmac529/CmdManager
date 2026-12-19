@@ -158,9 +158,9 @@ public sealed class WorkspaceLayout
     /// </summary>
     public WorkspaceActivation Activate(int workspaceId)
     {
-        // An unidentified legacy folder already on PATH stays there. Copying it into this scope could
-        // take another account's files, and retargeting to an empty scoped folder would hide local commands.
-        if (PathPointsAtUnidentifiedLegacyStore())
+        // Keep an unidentified legacy folder on PATH only when it is the workspace being activated.
+        // A different workspace id must still retarget, otherwise PATH and the scoped sync folder diverge.
+        if (PathPointsAtUnidentifiedLegacyStore(workspaceId))
             return new WorkspaceActivation(workspaceId, PathFolder, DirectoryLink.GetTarget(PathFolder) ?? PathFolder, UsedJunction: true);
 
         EnsureWorkspaceStore(workspaceId);
@@ -343,7 +343,7 @@ public sealed class WorkspaceLayout
             return;
 
         var owned = scopeFolder is null
-            ? migratedThisBind.Contains(workspaceId)
+            ? migratedThisBind.Contains(workspaceId) || UnscopedMoveBelongsToCurrentScope(workspaceId)
             : string.Equals(scopeFolder, ScopeKey, StringComparison.OrdinalIgnoreCase)
               || PreviousScopeKeyOwnedByCurrentUser(scopeFolder);
         if (!owned)
@@ -361,12 +361,14 @@ public sealed class WorkspaceLayout
         }
     }
 
-    private bool PathPointsAtUnidentifiedLegacyStore()
+    private bool PathPointsAtUnidentifiedLegacyStore(int workspaceId)
     {
         if (ScopeKey.Length == 0 || !DirectoryLink.IsLink(PathFolder) || !Directory.Exists(WorkspacesRoot))
             return false;
         var target = DirectoryLink.GetTarget(PathFolder);
-        if (target is null || !TryGetWorkspaceIdFromFilesPath(target, out var workspaceId, out var scopeFolder) || scopeFolder is not null)
+        if (target is null || !TryGetWorkspaceIdFromFilesPath(target, out var pathWorkspaceId, out var scopeFolder) || scopeFolder is not null)
+            return false;
+        if (pathWorkspaceId != workspaceId)
             return false;
         var legacy = Path.Combine(WorkspacesRoot, workspaceId.ToString());
         if (!Directory.Exists(legacy))
@@ -391,6 +393,22 @@ public sealed class WorkspaceLayout
         if (!string.Equals(NormalizePath(parent.FullName), NormalizePath(WorkspacesRoot), StringComparison.OrdinalIgnoreCase))
             scopeFolder = parent.Name;
         return true;
+    }
+
+    /// <summary>
+    /// A later bind can repair a dangling unscoped link after the legacy folder was already moved,
+    /// but only when the scoped store's sync state belongs to the signed-in server and user.
+    /// </summary>
+    private bool UnscopedMoveBelongsToCurrentScope(int workspaceId)
+    {
+        if (Directory.Exists(Path.Combine(WorkspacesRoot, workspaceId.ToString())))
+            return false;
+        var identity = ReadStoreIdentity(WorkspaceSyncState(workspaceId));
+        return identity.UserId is int userId
+            && _userId == userId
+            && identity.ServerUrl is not null
+            && _serverUrl is not null
+            && string.Equals(CanonicalServer(identity.ServerUrl), _serverUrl, StringComparison.OrdinalIgnoreCase);
     }
 
     private bool PreviousScopeKeyOwnedByCurrentUser(string scopeFolder) =>

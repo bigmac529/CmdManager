@@ -297,6 +297,38 @@ public sealed class WorkspaceLayoutTests : IDisposable
         var activation = layout.Activate(1);
         Assert.Equal(Path.GetFullPath(legacyFiles), activation.FilesFolder);
         Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+
+        layout.EnsureWorkspaceStore(2);
+        File.WriteAllText(Path.Combine(layout.WorkspaceFiles(2), "other.cmd"), "echo other");
+        var switched = layout.Activate(2);
+        Assert.Equal(layout.WorkspaceFiles(2), switched.FilesFolder);
+        Assert.True(File.Exists(Path.Combine(pathFolder, "other.cmd")));
+        Assert.False(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+    }
+
+    [Fact]
+    public void Later_bind_repairs_a_dangling_link_after_the_legacy_store_was_moved()
+    {
+        var pathFolder = Path.Combine(_root, "cmds");
+        var legacy = Path.Combine(_root, "workspaces", "1");
+        Directory.CreateDirectory(Path.Combine(legacy, "files"));
+        File.WriteAllText(Path.Combine(legacy, "files", "kept.cmd"), "echo kept");
+        File.WriteAllText(Path.Combine(legacy, "sync-state.json"),
+            """{"Folder":"x","ServerUrl":"https://server-a.example/api/","UserId":4,"WorkspaceId":1,"Files":{}}""");
+
+        var layout = new WorkspaceLayout(_root, pathFolder);
+        layout.BindScope("https://server-a.example/api/", 4);
+        Assert.False(Directory.Exists(legacy));
+
+        var missing = Path.Combine(legacy, "files");
+        Directory.CreateDirectory(missing);
+        DirectoryLink.Create(pathFolder, missing);
+        Directory.Delete(legacy, recursive: true);
+
+        layout.BindScope("https://server-a.example/api/", 4);
+
+        Assert.True(File.Exists(Path.Combine(pathFolder, "kept.cmd")));
+        Assert.Equal(layout.WorkspaceFiles(1), DirectoryLink.GetTarget(pathFolder));
     }
 
     [Fact]

@@ -677,6 +677,7 @@ public partial class MainWindow : Window
         // Recreate the PATH junction so commands already on this PC stay runnable even if the user
         // declines downloading this workspace from the server.
         var activation = layout.Activate(id);
+        App.ActiveFilesFolder = activation.FilesFolder;
         App.EffectivePathFolder = activation.PathFolder;
     }
 
@@ -818,6 +819,7 @@ public partial class MainWindow : Window
 
         var previousPath = App.EffectivePathFolder;
         var activation = layout.Activate(workspace.Id);
+        App.ActiveFilesFolder = activation.FilesFolder;
         App.EffectivePathFolder = activation.PathFolder;
         if (Settings.ManagePath)
         {

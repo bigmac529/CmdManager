@@ -139,6 +139,7 @@ public partial class SettingsWindow : Window
             if (App.ActiveWorkspace is { } ws)
             {
                 var activation = App.Layout.Activate(ws.Id);
+                App.ActiveFilesFolder = activation.FilesFolder;
                 App.EffectivePathFolder = activation.PathFolder;
                 UserEnvironment.EnsureOnPath(activation.PathFolder, old);
                 if (!string.Equals(old, activation.PathFolder, StringComparison.OrdinalIgnoreCase))
