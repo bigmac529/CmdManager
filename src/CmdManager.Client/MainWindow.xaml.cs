@@ -687,7 +687,17 @@ public partial class MainWindow : Window
     private async Task RecoverWorkspaceAsync(bool promptIfNeeded)
     {
         while (_recoverInFlight is { IsCompleted: false } inflight)
-            await inflight;
+        {
+            try
+            {
+                await inflight;
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                // The earlier attempt failed. This caller retries instead of rethrowing that failure.
+                AppPaths.Log("Workspace recovery: " + ex.Message);
+            }
+        }
 
         if (App.ActiveWorkspace is not null && !App.WorkspaceSyncBlocked)
             return;
@@ -714,12 +724,16 @@ public partial class MainWindow : Window
 
             if (!string.Equals(previousFolder, App.ActiveFilesFolder, StringComparison.OrdinalIgnoreCase))
                 StartWatcher();
-            done.SetResult();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsExpected(ex))
         {
-            done.SetException(ex);
-            throw;
+            App.WorkspaceSyncBlocked = true;
+            SyncStatus.Text = "Could not recover workspace: " + ex.Message;
+            AppPaths.Log("Workspace recovery: " + ex);
+        }
+        finally
+        {
+            done.TrySetResult();
         }
     }
 
