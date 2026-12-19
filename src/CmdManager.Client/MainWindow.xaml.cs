@@ -692,7 +692,7 @@ public partial class MainWindow : Window
             {
                 await inflight;
             }
-            catch (Exception ex) when (IsExpected(ex))
+            catch (Exception ex)
             {
                 // The earlier attempt failed. This caller retries instead of rethrowing that failure.
                 AppPaths.Log("Workspace recovery: " + ex.Message);
@@ -724,16 +724,17 @@ public partial class MainWindow : Window
 
             if (!string.Equals(previousFolder, App.ActiveFilesFolder, StringComparison.OrdinalIgnoreCase))
                 StartWatcher();
+            done.TrySetResult();
         }
-        catch (Exception ex) when (IsExpected(ex))
+        catch (Exception ex)
         {
             App.WorkspaceSyncBlocked = true;
             SyncStatus.Text = "Could not recover workspace: " + ex.Message;
             AppPaths.Log("Workspace recovery: " + ex);
-        }
-        finally
-        {
-            done.TrySetResult();
+            done.TrySetException(ex);
+            _ = done.Task.Exception;
+            if (!IsExpected(ex))
+                throw;
         }
     }
 
@@ -810,7 +811,6 @@ public partial class MainWindow : Window
             return false;
         }
 
-        App.WorkspaceSyncBlocked = false;
         App.BindWorkspace(workspace.Id);
         Settings.ActiveWorkspaceId = workspace.Id;
         Settings.Save();
@@ -825,6 +825,7 @@ public partial class MainWindow : Window
             UserEnvironment.SetCmds(activation.PathFolder);
         }
 
+        App.WorkspaceSyncBlocked = false;
         UpdateEnvironmentStatus();
         return true;
     }
