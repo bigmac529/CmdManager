@@ -840,6 +840,7 @@ public partial class MainWindow : Window
             return;
 
         var previous = App.ActiveWorkspace;
+        var previousBoundId = App.Api.WorkspaceId;
         var previousFiles = App.ActiveFilesFolder;
         var previousPath = App.EffectivePathFolder;
         var previousBlocked = App.WorkspaceSyncBlocked;
@@ -868,17 +869,14 @@ public partial class MainWindow : Window
                 WorkspaceBox.SelectedItem = previous;
                 App.ActiveWorkspace = previous;
                 _loadingWorkspaces = false;
-                if (previous is not null)
-                {
-                    App.BindWorkspace(previous.Id);
-                    // A decline must leave PATH as it was. Restore the folders from before the switch
-                    // so an unidentified legacy folder stays in use and a workspace that was never
-                    // activated is not placed on PATH.
-                    App.ActiveFilesFolder = previousFiles;
-                    App.EffectivePathFolder = previousPath;
-                    App.WorkspaceSyncBlocked = previousBlocked;
-                    StartWatcher();
-                }
+                // Rebind the workspace that was actually in use. The selected workspace may never
+                // have been activated, and binding it here would let a later pull write it into
+                // the folder that is still on PATH.
+                App.BindWorkspace(previousBoundId);
+                App.ActiveFilesFolder = previousFiles;
+                App.EffectivePathFolder = previousPath;
+                App.WorkspaceSyncBlocked = previousBlocked;
+                StartWatcher();
                 UpdateEnvironmentStatus();
                 return;
             }
