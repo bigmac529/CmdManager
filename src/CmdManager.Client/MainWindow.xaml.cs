@@ -30,7 +30,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _watchDebounce = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private FileSystemWatcher? _watcher;
     private bool _busy;
-    private bool _recovering;
+    private Task? _recoverInFlight;
     private bool _closingForLogin;
     private bool _loadingWorkspaces;
 
@@ -686,15 +686,17 @@ public partial class MainWindow : Window
     /// </summary>
     private async Task RecoverWorkspaceAsync(bool promptIfNeeded)
     {
-        if (_recovering)
-            return;
+        while (_recoverInFlight is { IsCompleted: false } inflight)
+            await inflight;
+
         if (App.ActiveWorkspace is not null && !App.WorkspaceSyncBlocked)
             return;
 
-        _recovering = true;
-        var previousFolder = App.ActiveFilesFolder;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _recoverInFlight = done.Task;
         try
         {
+            var previousFolder = App.ActiveFilesFolder;
             if (App.ActiveWorkspace is null)
             {
                 await LoadWorkspacesAsync(selectActive: true);
@@ -712,10 +714,12 @@ public partial class MainWindow : Window
 
             if (!string.Equals(previousFolder, App.ActiveFilesFolder, StringComparison.OrdinalIgnoreCase))
                 StartWatcher();
+            done.SetResult();
         }
-        finally
+        catch (Exception ex)
         {
-            _recovering = false;
+            done.SetException(ex);
+            throw;
         }
     }
 
@@ -785,7 +789,7 @@ public partial class MainWindow : Window
             WorkspaceSyncGate.RecordApproval(App.Approvals, workspace.Id);
             App.Approvals.Save(AppPaths.WorkspaceApprovalsFile);
         }
-        else if (!WorkspaceSyncGate.MaySync(App.Approvals, workspace.Id, userConfirmed: null) && promptIfNeeded)
+        else if (!WorkspaceSyncGate.MaySync(App.Approvals, workspace.Id, userConfirmed: null))
         {
             App.WorkspaceSyncBlocked = true;
             UpdateEnvironmentStatus();
