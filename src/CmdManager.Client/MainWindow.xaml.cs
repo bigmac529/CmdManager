@@ -63,6 +63,7 @@ public partial class MainWindow : Window
     private async Task StartupAsync()
     {
         UserText.Text = App.Session.Current?.User.UserName is { } u ? $"Signed in as {u}" : "";
+        App.WorkspaceSyncBlocked = true; // fail closed until a workspace is resolved and approved
         await LoadWorkspacesAsync(selectActive: true);
         PreserveLegacyCommandFolder();
         await EnsureActiveWorkspaceReadyAsync(promptIfNeeded: true);
@@ -363,6 +364,12 @@ public partial class MainWindow : Window
         var item = Selected;
         if (item is null)
             return;
+        if (App.WorkspaceSyncBlocked)
+        {
+            MessageBox.Show(this, $"This workspace is not approved for {Environment.MachineName}, so its files were not written or run.",
+                "CmdManager", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var args = InputDialog.Ask(this, "Run", $"Arguments for {item.Name}:");
         if (args is null)
             return;
@@ -698,7 +705,12 @@ public partial class MainWindow : Window
     {
         var workspace = App.ActiveWorkspace ?? WorkspaceBox.SelectedItem as WorkspaceDto;
         if (workspace is null)
+        {
+            App.WorkspaceSyncBlocked = true;
+            UpdateEnvironmentStatus();
+            SyncStatus.Text = "No workspace is available, so files were not downloaded to this PC.";
             return false;
+        }
 
         App.Approvals.BindScope(Settings.ServerUrl, App.Session.Current?.User.Id);
         var layout = App.Layout;

@@ -26,7 +26,7 @@ public partial class App : Application
     public static string ActiveFilesFolder { get; set; } = AppPaths.DefaultCommandFolder;
     /// <summary>Folder currently placed on PATH / in CMDS (the junction, or the workspace files folder if junctions failed).</summary>
     public static string EffectivePathFolder { get; set; } = AppPaths.DefaultCommandFolder;
-    public static bool WorkspaceSyncBlocked { get; set; }
+    public static bool WorkspaceSyncBlocked { get; set; } = true;
 
     private bool _loginVisible;
 
